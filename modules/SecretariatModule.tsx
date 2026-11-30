@@ -29,8 +29,9 @@ import SecretariatReports from '../components/SecretariatReports';
 import OfficialOficiosManager from '../components/OfficialOficiosManager';
 import OfficialAtasManager from '../components/OfficialAtasManager';
 import AcademicYearSelector from '../components/AcademicYearSelector';
-import { FileSpreadsheet, TrendingUp } from 'lucide-react';
+import { FileSpreadsheet, TrendingUp, BookOpenCheck } from 'lucide-react';
 import CoordinationRiskRadar from '../components/CoordinationRiskRadar';
+import SecretariatClassAssignment from '../components/SecretariatClassAssignment';
 
 interface SecretariatModuleProps {
   user?: any;
@@ -38,7 +39,7 @@ interface SecretariatModuleProps {
 }
 
 const SecretariatModule: React.FC<SecretariatModuleProps> = ({ user, onExit }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'calendar' | 'classes' | 'staff' | 'bulletins' | 'risk_radar' | 'attendance_history' | 'reports' | 'oficios' | 'atas'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'calendar' | 'classes' | 'class_assignment' | 'staff' | 'bulletins' | 'risk_radar' | 'attendance_history' | 'reports' | 'oficios' | 'atas'>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   const menuItems = [
@@ -49,6 +50,7 @@ const SecretariatModule: React.FC<SecretariatModuleProps> = ({ user, onExit }) =
     { id: 'attendance_history', label: 'Histórico de Chamadas', icon: ClipboardList },
     { id: 'classes', label: 'Gestão de Turmas', icon: Users },
     { id: 'risk_radar', label: 'Análise de Turmas & Risco', icon: TrendingUp },
+    { id: 'class_assignment', label: 'Atribuição de Aulas', icon: BookOpenCheck },
     { id: 'staff', label: 'Servidores / RH', icon: Briefcase },
     { id: 'bulletins', label: 'Emissão de Boletins', icon: FileText },
     { id: 'reports', label: 'Relatórios', icon: FileText },
@@ -168,6 +170,7 @@ const SecretariatModule: React.FC<SecretariatModuleProps> = ({ user, onExit }) =
           {activeTab === 'attendance_history' && <SecretariatAttendanceHistory />}
           {activeTab === 'classes' && <SecretariatClassroomManager />}
           {activeTab === 'risk_radar' && <CoordinationRiskRadar user={user} />}
+          {activeTab === 'class_assignment' && <SecretariatClassAssignment user={user} />}
           {activeTab === 'staff' && <SecretariatStaffManager user={user} />}
           {activeTab === 'bulletins' && <SecretariatBulletinPrinter />}
           {activeTab === 'reports' && <SecretariatReports />}
