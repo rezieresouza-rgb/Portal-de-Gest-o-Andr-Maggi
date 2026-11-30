@@ -56,6 +56,7 @@ import {
   GamificationStudentHistoryModal,
   renderBadgePill
 } from '../components/GamificationHistoryModals';
+import GamificationAwardReport from '../components/GamificationAwardReport';
 
 interface GamificationModuleProps {
   user: User;
@@ -78,7 +79,7 @@ const DEFAULT_FILTERS: GamificationFilters = {
 };
 
 const GamificationModule: React.FC<GamificationModuleProps> = ({ user, onExit }) => {
-  const [activeTab, setActiveTab] = useState<'ranking' | 'ranking_alunos' | 'historico' | 'auditoria' | 'pontos_manuais'>('ranking');
+  const [activeTab, setActiveTab] = useState<'ranking' | 'ranking_alunos' | 'premiacao' | 'historico' | 'auditoria' | 'pontos_manuais'>('ranking');
   const [filters, setFilters] = useState<GamificationFilters>(DEFAULT_FILTERS);
   const [auditMode, setAuditMode] = useState<'turmas' | 'alunos'>('turmas');
   const [studentPage, setStudentPage] = useState(1);
@@ -378,6 +379,7 @@ const GamificationModule: React.FC<GamificationModuleProps> = ({ user, onExit })
           {([
             ['ranking', 'Ranking Turmas', 'text-amber-600'],
             ['ranking_alunos', 'Ranking Alunos', 'text-indigo-600'],
+            ['premiacao', 'Premiação / Relatório', 'text-orange-600'],
             ['historico', 'Histórico & Evolução', 'text-violet-600'],
             ['auditoria', 'Auditoria', 'text-emerald-600'],
             ['pontos_manuais', 'Pontos Extras', 'text-purple-600']
@@ -395,8 +397,8 @@ const GamificationModule: React.FC<GamificationModuleProps> = ({ user, onExit })
         </div>
       </header>
 
-      {/* Cabeçalho Exclusivo de Impressão */}
-      <div className="hidden print:block text-center mb-6 border-b-2 border-slate-200 pb-4">
+      {/* Cabeçalho Exclusivo de Impressão (oculto na aba Premiação, que possui cabeçalho A4 institucional próprio) */}
+      <div className={activeTab === 'premiacao' ? 'hidden' : 'hidden print:block text-center mb-6 border-b-2 border-slate-200 pb-4'}>
         <div className="flex justify-center items-center gap-4 mb-1">
           <Trophy className="text-amber-500" size={40} />
           <h1 className="text-3xl font-black text-slate-900 uppercase">Liga Maggi — E.E. André Antônio Maggi</h1>
@@ -852,9 +854,18 @@ const GamificationModule: React.FC<GamificationModuleProps> = ({ user, onExit })
                       <h3 className="font-black text-slate-800 text-sm uppercase tracking-wider">
                         Classificação de Alunos ({filteredStudentScores.length} encontrados)
                       </h3>
-                      <span className="text-[11px] font-bold text-slate-400">
-                        Página {studentPage} de {totalStudentPages} • Clique no aluno para ver o extrato completo
-                      </span>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="text-[11px] font-bold text-slate-400">
+                          Página {studentPage} de {totalStudentPages} • Clique no aluno para ver o extrato completo
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('premiacao')}
+                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all print:hidden"
+                        >
+                          <Award size={13} /> Relatório de Premiação (Top por Turma)
+                        </button>
+                      </div>
                     </div>
 
                     <div className="divide-y divide-slate-100">
@@ -961,6 +972,24 @@ const GamificationModule: React.FC<GamificationModuleProps> = ({ user, onExit })
                     )}
                   </div>
                 </div>
+              )}
+
+              {/* ================================================================= */}
+              {/* ABA: PREMIAÇÃO / RELATÓRIO DE SELEÇÃO POR TURMA                   */}
+              {/* ================================================================= */}
+              {activeTab === 'premiacao' && (
+                <GamificationAwardReport
+                  students={filteredStudentScores}
+                  allStudents={allStudentScores}
+                  filters={filters}
+                  periodLabel={periodLabel}
+                  userName={user.name}
+                  onResetClassFilter={() => {
+                    setStudentPage(1);
+                    setFilters(prev => ({ ...prev, className: 'TODAS', searchQuery: '' }));
+                  }}
+                  onOpenStudentModal={key => setSelectedStudentKeyModal(key)}
+                />
               )}
 
               {/* ================================================================= */}
