@@ -51,7 +51,7 @@ import CoordinationExternalGrades from '../components/CoordinationExternalGrades
 import ClassroomObservationForm from '../components/ClassroomObservationForm';
 import PedagogicalOccurrenceBook from '../components/PedagogicalOccurrenceBook';
 import UnifiedSchoolCalendar from '../components/UnifiedSchoolCalendar';
-import PsychosocialReferralList from '../components/PsychosocialReferralList';
+import ManagementMediationReferrals from '../components/ManagementMediationReferrals';
 import ClassScheduleManager from '../components/ClassScheduleManager';
 import SchoolProjectManager from '../components/SchoolProjectManager';
 import ClassCouncilManager from '../components/ClassCouncilManager';
@@ -371,7 +371,7 @@ const PedagogicalModule: React.FC<PedagogicalModuleProps> = ({ onExit, user }) =
         { id: 'circumstantiated_reports', label: 'Relatórios Circunstanciados (Conselho/MP)', icon: Scale, highlight: true },
         { id: 'atas', label: 'Registro e Lavratura de Atas', icon: FileSpreadsheet },
         { id: 'oficios', label: 'Ofícios Expedidos', icon: FileText },
-        { id: 'referrals', label: 'Encaminhamentos à Rede', icon: Send },
+        { id: 'referrals', label: 'Encaminhamentos à Mediação', icon: Send },
         { id: 'projects', label: 'Projetos da Escola', icon: Rocket },
       ]
     }
@@ -665,7 +665,13 @@ const PedagogicalModule: React.FC<PedagogicalModuleProps> = ({ onExit, user }) =
         return <CoordinationExternalGrades globalFilterTurma={filterTurma} globalFilterSubject={filterSubject} />;
 
       case 'referrals':
-        return <PsychosocialReferralList role="GESTAO" />;
+        return (
+          <ManagementMediationReferrals
+            user={user}
+            globalFilterTurma={filterTurma}
+            globalFilterStudent={filterStudent}
+          />
+        );
 
       case 'oficios':
         return <OfficialOficiosManager moduleSource="COORDENACAO" user={user} />;

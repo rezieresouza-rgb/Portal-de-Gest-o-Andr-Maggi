@@ -471,6 +471,10 @@ const MediationManager: React.FC<MediationManagerProps> = ({ user, role, onTabCh
         if (!resolvedTeacherName && (c.description?.includes('[ENCAMINHAMENTO BUSCA ATIVA]') || c.description?.includes('[VIA BUSCA ATIVA]') || c.description?.includes('Busca Ativa'))) {
           resolvedTeacherName = 'BUSCA ATIVA ESCOLAR';
         }
+        if (!resolvedTeacherName && c.description && /\[ORIGEM:\s*GEST[AÃ]O ESCOLAR\]/i.test(c.description)) {
+          const mgmtMatch = c.description.match(/\[(?:Enviado por|Encaminhado por):\s*([^\]]+)\]/i);
+          resolvedTeacherName = mgmtMatch?.[1] ? `GESTÃO ESCOLAR (${mgmtMatch[1].trim()})` : 'GESTÃO ESCOLAR';
+        }
         if (!resolvedTeacherName && matchingRef?.teacher_name) {
           resolvedTeacherName = matchingRef.teacher_name;
         }
@@ -1067,6 +1071,17 @@ const MediationManager: React.FC<MediationManagerProps> = ({ user, role, onTabCh
                                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[8px] font-black uppercase tracking-wider flex items-center gap-1 shadow-sm" title="Encaminhado via Busca Ativa Escolar">
                                    <Search size={11} className="text-emerald-700 shrink-0" />
                                    Enviado por: {displaySource}
+                                 </span>
+                               );
+                             }
+
+                             const isGestaoEscolar = (c.teacherName && /GEST[AÃ]O ESCOLAR/i.test(c.teacherName)) ||
+                                                     (c.description && /\[ORIGEM:\s*GEST[AÃ]O ESCOLAR\]/i.test(c.description));
+                             if (isGestaoEscolar) {
+                               return (
+                                 <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300 text-[8px] font-black uppercase tracking-wider flex items-center gap-1 shadow-sm" title={`Encaminhado pela Gestão Escolar: ${c.teacherName || 'Direção / Coordenação'}`}>
+                                   <ShieldCheck size={11} className="text-purple-700 shrink-0" />
+                                   {c.teacherName || 'GESTÃO ESCOLAR'}
                                  </span>
                                );
                              }
