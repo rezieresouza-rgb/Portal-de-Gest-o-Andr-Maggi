@@ -32,11 +32,14 @@ import {
   AtaScopeMode,
   ClassAssignmentPlan,
   STAFF_ROLE_CATEGORIES,
+  ORIGIN_CARGO_PRESETS,
+  EXERCISED_FUNCTION_PRESETS,
   StaffRoleCategory,
   StaffRoleQuota,
   StaffRoleSlot,
   createDefaultAtaConfig,
-  getStaffRoleCategoryMeta
+  getStaffRoleCategoryMeta,
+  resolveDualRoleInfo
 } from '../constants/atribuicao2027Seed';
 
 export interface AtaStaffDirectoryEntry {
@@ -61,8 +64,12 @@ export interface AtaRenderedLine {
   kind: 'ROLE' | 'PACKAGE';
   parentId: string;
   itemId: string;
+  slotRoleName?: string;
   name: string;
   docsPhrase: string;
+  originRole: string;
+  exercisedFunction: string;
+  dualRolePhrase: string;
   points: string;
   afterPointsText: string;
   text: string;
@@ -265,8 +272,12 @@ export const buildAssignmentAtaContent = (params: {
 
   // 1) CARGOS & FUNÇÕES
   if (cfg.scopeMode === 'CARGOS' || cfg.scopeMode === 'COMPLETA') {
+    const selectedMultiIds = new Set(cfg.selectedRoleIds || []);
     const targetRoles = staffRoles.filter(r => {
       if (cfg.selectedRoleFilter === 'ALL') return true;
+      if (cfg.selectedRoleFilter === 'MULTI') {
+        return selectedMultiIds.size === 0 ? true : selectedMultiIds.has(r.id);
+      }
       if (cfg.selectedRoleFilter.startsWith('CAT:')) {
         const cat = cfg.selectedRoleFilter.replace('CAT:', '') as StaffRoleCategory;
         return r.category === cat;
@@ -286,21 +297,34 @@ export const buildAssignmentAtaContent = (params: {
         const matchedStaff = resolveStaffFromDirectory(slot.staffName, slot.staffId, staffOptions);
         const fullName = matchedStaff?.name ? matchedStaff.name.trim() : slot.staffName.trim();
         const docsPhrase = formatIdentityDocsPhrase(matchedStaff);
+        const dual = resolveDualRoleInfo({
+          originRole: slot.originRole,
+          exercisedFunction: slot.exercisedFunction,
+          slotRoleName: role.roleName,
+          isTeacherPackage: false
+        });
         const ptsPhrase = formatPointsPhrase(slot.points, cfg.showPointsPlaceholder);
         const shiftText = formatShiftWords(slot.shift);
         const notesText = slot.notes?.trim() ? ` (${slot.notes.trim()})` : '';
         const afterPointsText = `, atribuiu para ${shiftText}${notesText};`;
-        registerParticipant(fullName, `${role.roleName} (Cód. ${role.code})`, matchedStaff);
+        const participantRoleLabel = dual.badgeLabel
+          ? `${dual.origin || role.roleName}${dual.fn ? ` — Função: ${dual.fn}` : ''} (Cód. ${role.code})`
+          : `${role.roleName} (Cód. ${role.code})`;
+        registerParticipant(fullName, participantRoleLabel, matchedStaff);
         return {
           key: `${role.id}_${slot.id}`,
           kind: 'ROLE' as const,
           parentId: role.id,
           itemId: slot.id,
+          slotRoleName: role.roleName,
           name: fullName,
           docsPhrase,
+          originRole: slot.originRole || '',
+          exercisedFunction: slot.exercisedFunction || '',
+          dualRolePhrase: dual.ataPhrase,
           points: slot.points || '',
           afterPointsText,
-          text: `${fullName}${docsPhrase}${ptsPhrase}${afterPointsText}`
+          text: `${fullName}${docsPhrase}${dual.ataPhrase}${ptsPhrase}${afterPointsText}`
         };
       });
 
@@ -333,6 +357,11 @@ export const buildAssignmentAtaContent = (params: {
         const matchedStaff = resolveStaffFromDirectory(pkg.teacherName, pkg.staffId, staffOptions);
         const fullName = matchedStaff?.name ? matchedStaff.name.trim() : pkg.teacherName.trim();
         const docsPhrase = formatIdentityDocsPhrase(matchedStaff);
+        const dual = resolveDualRoleInfo({
+          originRole: pkg.originRole,
+          exercisedFunction: pkg.exercisedFunction,
+          isTeacherPackage: true
+        });
         const st = packageStats.get(pkg.id);
         const ptsPhrase = formatPointsPhrase(pkg.points, cfg.showPointsPlaceholder);
         const matClasses = (st?.classrooms || []).filter(c => c.shift === 'MATUTINO').map(c => c.label);
@@ -354,7 +383,10 @@ export const buildAssignmentAtaContent = (params: {
 
         const notesText = pkg.notes?.trim() ? ` — ${pkg.notes.trim()}` : '';
         const afterPointsText = `, ${assignmentPhrase}${notesText};`;
-        registerParticipant(fullName, `Professor(a) — ${disc.name}`, matchedStaff);
+        const participantRoleLabel = dual.fn
+          ? `Professor(a) — ${disc.name} • Função: ${dual.fn}`
+          : `Professor(a) — ${disc.name}`;
+        registerParticipant(fullName, participantRoleLabel, matchedStaff);
 
         return {
           key: pkg.id,
@@ -363,9 +395,12 @@ export const buildAssignmentAtaContent = (params: {
           itemId: pkg.id,
           name: fullName,
           docsPhrase,
+          originRole: pkg.originRole || '',
+          exercisedFunction: pkg.exercisedFunction || '',
+          dualRolePhrase: dual.ataPhrase,
           points: pkg.points || '',
           afterPointsText,
-          text: `${fullName}${docsPhrase}${ptsPhrase}${afterPointsText}`
+          text: `${fullName}${docsPhrase}${dual.ataPhrase}${ptsPhrase}${afterPointsText}`
         };
       });
 
@@ -383,11 +418,20 @@ export const buildAssignmentAtaContent = (params: {
   if (cfg.introStartClause.trim()) {
     autoIntroStart = cfg.introStartClause.trim();
   } else if (cfg.scopeMode === 'CARGOS') {
-    if (cfg.selectedRoleFilter.startsWith('CAT:')) {
+    if (cfg.selectedRoleFilter === 'MULTI' && (cfg.selectedRoleIds || []).length > 0) {
+      const names = staffRoles
+        .filter(r => (cfg.selectedRoleIds || []).includes(r.id))
+        .map(r => r.roleName);
+      const joinedNames =
+        names.length > 1
+          ? `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`
+          : names[0] || 'lotação escolar';
+      autoIntroStart = `A atribuição iniciou pelos(as) servidores(as) dos cargos de ${joinedNames}, ficando da seguinte maneira:`;
+    } else if (cfg.selectedRoleFilter.startsWith('CAT:')) {
       const cat = cfg.selectedRoleFilter.replace('CAT:', '') as StaffRoleCategory;
       const catMeta = getStaffRoleCategoryMeta(cat);
       autoIntroStart = `A atribuição iniciou pelos(as) servidores(as) do setor de ${catMeta.label}, ficando da seguinte maneira:`;
-    } else if (cfg.selectedRoleFilter !== 'ALL') {
+    } else if (cfg.selectedRoleFilter !== 'ALL' && cfg.selectedRoleFilter !== 'MULTI') {
       const roleObj = staffRoles.find(r => r.id === cfg.selectedRoleFilter);
       autoIntroStart = `A atribuição iniciou pelos(as) servidores(as) do cargo de ${roleObj ? roleObj.roleName : 'lotação escolar'}, ficando da seguinte maneira:`;
     } else {
@@ -488,6 +532,19 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
   // para evitar que a reordenação por maior pontuação faça o campo perder o foco.
   const [focusedLineKey, setFocusedLineKey] = useState<string | null>(null);
   const [frozenOrderByGroup, setFrozenOrderByGroup] = useState<Record<string, string[]>>({});
+  const [editingDualRoleKey, setEditingDualRoleKey] = useState<string | null>(null);
+
+  const originCargoOptions = useMemo(() => {
+    const set = new Set<string>(ORIGIN_CARGO_PRESETS);
+    staffRoles.forEach(r => set.add(r.roleName));
+    return Array.from(set);
+  }, [staffRoles]);
+
+  const exercisedFunctionOptions = useMemo(() => {
+    const set = new Set<string>(EXERCISED_FUNCTION_PRESETS);
+    staffRoles.forEach(r => set.add(r.roleName));
+    return Array.from(set);
+  }, [staffRoles]);
 
   const handlePointsFocus = (lineKey: string) => {
     setFocusedLineKey(lineKey);
@@ -641,51 +698,162 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
 
                     const numPts = parsePointsNumeric(line.points);
                     const unitLabel = numPts === 1 ? 'ponto' : 'pontos';
+                    const isEditingRoles = editingDualRoleKey === line.key;
 
                     return (
-                      <p key={line.key} className="leading-[1.75]">
-                        <span className="print:hidden">
-                          <span>
-                            {line.name}
-                            {line.docsPhrase}, com{' '}
+                      <div key={line.key} className="space-y-1">
+                        <p className="leading-[1.75]">
+                          <span className="print:hidden">
+                            <span>
+                              {line.name}
+                              {line.docsPhrase}
+                            </span>
+                            {line.dualRolePhrase ? (
+                              <button
+                                type="button"
+                                onClick={() => setEditingDualRoleKey(isEditingRoles ? null : line.key)}
+                                title="Clique para ajustar o 1º cargo (origem) e o 2º cargo / função exercida"
+                                className="inline mx-0.5 px-1 py-0 rounded bg-indigo-50/90 hover:bg-indigo-100 border border-dashed border-indigo-300 text-black font-normal text-left transition-colors"
+                              >
+                                {line.dualRolePhrase}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setEditingDualRoleKey(isEditingRoles ? null : line.key)}
+                                title="Vincular 2º cargo / função (ex.: TAE na função de Secretário, Professor na função de Diretor)"
+                                className="inline-block mx-1 px-1.5 py-0 rounded bg-indigo-50/70 hover:bg-indigo-100 border border-dashed border-indigo-300 text-indigo-700 text-[10px] font-sans font-bold align-baseline transition-colors"
+                              >
+                                + 2º cargo
+                              </button>
+                            )}
+                            <span>, com </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              data-ata-points-input="true"
+                              aria-label={`Pontuação de ${line.name}`}
+                              placeholder="pontuação"
+                              title="Digite a pontuação do(a) servidor(a) diretamente na Ata"
+                              value={line.points}
+                              onFocus={() => handlePointsFocus(line.key)}
+                              onBlur={handlePointsBlur}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              onChange={e => {
+                                const val = e.target.value;
+                                if (line.kind === 'ROLE' && onUpdateRoleSlot) {
+                                  onUpdateRoleSlot(line.parentId, line.itemId, { points: val });
+                                } else if (line.kind === 'PACKAGE' && onUpdatePackage) {
+                                  onUpdatePackage(line.itemId, { points: val });
+                                }
+                              }}
+                              style={{
+                                width: `${Math.max(10, (line.points || '').length + 3)}ch`,
+                                minWidth: '82px'
+                              }}
+                              className="inline-block mx-0.5 px-1.5 py-0 text-center text-[12.5px] font-bold text-black bg-amber-50 hover:bg-amber-100/90 focus:bg-white border border-dashed border-amber-400 focus:border-solid focus:border-amber-600 rounded outline-none focus:ring-2 focus:ring-amber-500/20 align-baseline transition-all placeholder:text-amber-700/65 placeholder:font-semibold placeholder:text-[10.5px] font-sans"
+                            />
+                            <span>
+                              {' '}
+                              {unitLabel}
+                              {line.afterPointsText}
+                            </span>
                           </span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            data-ata-points-input="true"
-                            aria-label={`Pontuação de ${line.name}`}
-                            placeholder="pontuação"
-                            title="Digite a pontuação do(a) servidor(a) diretamente na Ata"
-                            value={line.points}
-                            onFocus={() => handlePointsFocus(line.key)}
-                            onBlur={handlePointsBlur}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter') {
-                                e.currentTarget.blur();
-                              }
-                            }}
-                            onChange={e => {
-                              const val = e.target.value;
-                              if (line.kind === 'ROLE' && onUpdateRoleSlot) {
-                                onUpdateRoleSlot(line.parentId, line.itemId, { points: val });
-                              } else if (line.kind === 'PACKAGE' && onUpdatePackage) {
-                                onUpdatePackage(line.itemId, { points: val });
-                              }
-                            }}
-                            style={{
-                              width: `${Math.max(10, (line.points || '').length + 3)}ch`,
-                              minWidth: '82px'
-                            }}
-                            className="inline-block mx-0.5 px-1.5 py-0 text-center text-[12.5px] font-bold text-black bg-amber-50 hover:bg-amber-100/90 focus:bg-white border border-dashed border-amber-400 focus:border-solid focus:border-amber-600 rounded outline-none focus:ring-2 focus:ring-amber-500/20 align-baseline transition-all placeholder:text-amber-700/65 placeholder:font-semibold placeholder:text-[10.5px] font-sans"
-                          />
-                          <span>
-                            {' '}
-                            {unitLabel}
-                            {line.afterPointsText}
-                          </span>
-                        </span>
-                        <span className="hidden print:inline">{line.text}</span>
-                      </p>
+                          <span className="hidden print:inline">{line.text}</span>
+                        </p>
+
+                        {/* Editor inline discreto de 1º Cargo (Origem) + 2º Cargo (Função) */}
+                        {isEditingRoles && (
+                          <div className="print:hidden font-sans bg-indigo-50/90 border border-indigo-200 rounded-xl px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+                            <span className="text-[9px] font-black uppercase text-indigo-800">
+                              Dois Cargos / Função:
+                            </span>
+                            <select
+                              value={line.originRole}
+                              onChange={e => {
+                                const val = e.target.value;
+                                if (line.kind === 'ROLE' && onUpdateRoleSlot) {
+                                  onUpdateRoleSlot(line.parentId, line.itemId, { originRole: val });
+                                } else if (line.kind === 'PACKAGE' && onUpdatePackage) {
+                                  onUpdatePackage(line.itemId, { originRole: val });
+                                }
+                              }}
+                              className="px-2 py-1 bg-white border border-indigo-200 rounded-lg text-[11px] font-bold text-slate-800 outline-none"
+                            >
+                              <option value="">
+                                {line.kind === 'PACKAGE'
+                                  ? '1º Cargo: PROFESSOR (padrão)'
+                                  : `1º Cargo: ${line.slotRoleName || 'Da vaga'} (padrão)`}
+                              </option>
+                              {originCargoOptions.map(opt => (
+                                <option key={opt} value={opt}>
+                                  Cargo: {opt}
+                                </option>
+                              ))}
+                            </select>
+
+                            <span className="text-[10px] font-bold text-indigo-600">na função de</span>
+
+                            <select
+                              value={line.exercisedFunction}
+                              onChange={e => {
+                                const val = e.target.value;
+                                if (line.kind === 'ROLE' && onUpdateRoleSlot) {
+                                  onUpdateRoleSlot(line.parentId, line.itemId, { exercisedFunction: val });
+                                } else if (line.kind === 'PACKAGE' && onUpdatePackage) {
+                                  onUpdatePackage(line.itemId, { exercisedFunction: val });
+                                }
+                              }}
+                              className="px-2 py-1 bg-white border border-indigo-200 rounded-lg text-[11px] font-bold text-slate-800 outline-none"
+                            >
+                              <option value="">
+                                {line.kind === 'PACKAGE'
+                                  ? '2º Cargo / Função: Nenhuma (só regência)'
+                                  : `2º Cargo / Função: ${line.slotRoleName || 'Da vaga'}`}
+                              </option>
+                              {exercisedFunctionOptions.map(opt => (
+                                <option key={opt} value={opt}>
+                                  Função: {opt}
+                                </option>
+                              ))}
+                            </select>
+
+                            {(line.originRole || line.exercisedFunction) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (line.kind === 'ROLE' && onUpdateRoleSlot) {
+                                    onUpdateRoleSlot(line.parentId, line.itemId, {
+                                      originRole: '',
+                                      exercisedFunction: ''
+                                    });
+                                  } else if (line.kind === 'PACKAGE' && onUpdatePackage) {
+                                    onUpdatePackage(line.itemId, {
+                                      originRole: '',
+                                      exercisedFunction: ''
+                                    });
+                                  }
+                                }}
+                                className="px-2 py-1 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-lg text-[10px] font-black uppercase"
+                              >
+                                Limpar
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => setEditingDualRoleKey(null)}
+                              className="ml-auto px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-black uppercase"
+                            >
+                              OK
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -1252,22 +1420,41 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     }
   };
 
-  // Lista rápida de atribuídos no recorte atual para edição direta de Pontuação
+  const originCargoOptions = useMemo(() => {
+    const set = new Set<string>(ORIGIN_CARGO_PRESETS);
+    staffRoles.forEach(r => set.add(r.roleName));
+    return Array.from(set);
+  }, [staffRoles]);
+
+  const exercisedFunctionOptions = useMemo(() => {
+    const set = new Set<string>(EXERCISED_FUNCTION_PRESETS);
+    staffRoles.forEach(r => set.add(r.roleName));
+    return Array.from(set);
+  }, [staffRoles]);
+
+  // Lista rápida de atribuídos no recorte atual para edição direta de Cargos/Funções e Pontuação
   const quickPointsItems = useMemo(() => {
     const list: Array<{
       kind: 'ROLE' | 'PACKAGE';
       id: string;
       parentId: string;
+      slotRoleName?: string;
       name: string;
       context: string;
       docsSummary: string;
+      originRole: string;
+      exercisedFunction: string;
       points: string;
     }> = [];
 
     if (cfg.scopeMode === 'CARGOS' || cfg.scopeMode === 'COMPLETA') {
+      const multiSet = new Set(cfg.selectedRoleIds || []);
       staffRoles
         .filter(r => {
           if (cfg.selectedRoleFilter === 'ALL') return true;
+          if (cfg.selectedRoleFilter === 'MULTI') {
+            return multiSet.size === 0 ? true : multiSet.has(r.id);
+          }
           if (cfg.selectedRoleFilter.startsWith('CAT:')) {
             return r.category === cfg.selectedRoleFilter.replace('CAT:', '');
           }
@@ -1287,9 +1474,12 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
               kind: 'ROLE',
               id: sl.id,
               parentId: r.id,
+              slotRoleName: r.roleName,
               name: st?.name || sl.staffName,
               context: `${r.roleName} (${sl.shift})`,
               docsSummary: docs,
+              originRole: sl.originRole || '',
+              exercisedFunction: sl.exercisedFunction || '',
               points: sl.points || ''
             });
           });
@@ -1318,13 +1508,15 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             name: st?.name || p.teacherName,
             context: `${disciplineMap.get(p.disciplineId)?.name || ''} • ${p.name}`,
             docsSummary: docs,
+            originRole: p.originRole || '',
+            exercisedFunction: p.exercisedFunction || '',
             points: p.points || ''
           });
         });
     }
 
     return list;
-  }, [cfg.scopeMode, cfg.selectedRoleFilter, cfg.selectedDisciplineFilter, staffRoles, plan.packages, disciplineMap, staffOptions]);
+  }, [cfg.scopeMode, cfg.selectedRoleFilter, cfg.selectedRoleIds, cfg.selectedDisciplineFilter, staffRoles, plan.packages, disciplineMap, staffOptions]);
 
   return (
     <div className="space-y-5">
@@ -1360,7 +1552,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
                   : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
               }`}
             >
-              <Award size={13} /> Pontuações ({quickPointsItems.length})
+              <Award size={13} /> Cargos & Pontuações ({quickPointsItems.length})
             </button>
 
             <button
@@ -1500,31 +1692,79 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
           {/* Filtro específico de Cargo (quando CARGOS ou COMPLETA) */}
           {(cfg.scopeMode === 'CARGOS' || cfg.scopeMode === 'COMPLETA') && (
-            <div className="sm:col-span-2">
-              <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">
-                Filtrar Cargo / Setor na Ata
-              </label>
-              <select
-                value={cfg.selectedRoleFilter}
-                onChange={e => onUpdateAtaConfig({ selectedRoleFilter: e.target.value })}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
-              >
-                <option value="ALL">Todos os Cargos preenchidos</option>
-                <optgroup label="Por Setor">
-                  {STAFF_ROLE_CATEGORIES.map(c => (
-                    <option key={c.id} value={`CAT:${c.id}`}>
-                      Setor: {c.label}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Cargo Específico (Código SEDUC)">
-                  {staffRoles.map(r => (
-                    <option key={r.id} value={r.id}>
-                      Cód. {r.code} — {r.roleName} ({(r.slots || []).filter(s => s.staffName.trim()).length}/{r.quantity} lotado(s))
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
+            <div className="sm:col-span-2 space-y-2">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">
+                  Filtrar Cargo / Setor na Ata
+                </label>
+                <select
+                  value={cfg.selectedRoleFilter}
+                  onChange={e => onUpdateAtaConfig({ selectedRoleFilter: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                >
+                  <option value="ALL">Todos os Cargos preenchidos</option>
+                  <option value="MULTI">Selecionar 2 ou mais cargos específicos...</option>
+                  <optgroup label="Por Setor">
+                    {STAFF_ROLE_CATEGORIES.map(c => (
+                      <option key={c.id} value={`CAT:${c.id}`}>
+                        Setor: {c.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Cargo Específico (Código SEDUC)">
+                    {staffRoles.map(r => (
+                      <option key={r.id} value={r.id}>
+                        Cód. {r.code} — {r.roleName} ({(r.slots || []).filter(s => s.staffName.trim()).length}/{r.quantity} lotado(s))
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </div>
+
+              {cfg.selectedRoleFilter === 'MULTI' && (
+                <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9px] font-black uppercase text-indigo-800">
+                      Marque os cargos que sairão juntos nesta Ata ({(cfg.selectedRoleIds || []).length} selecionado(s))
+                    </span>
+                    {(cfg.selectedRoleIds || []).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAtaConfig({ selectedRoleIds: [] })}
+                        className="text-[9px] font-black uppercase text-indigo-600 hover:underline"
+                      >
+                        Limpar seleção
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {staffRoles.map(r => {
+                      const activeIds = cfg.selectedRoleIds || [];
+                      const isSelected = activeIds.includes(r.id);
+                      const filledCount = (r.slots || []).filter(s => s.staffName.trim()).length;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            const next = isSelected
+                              ? activeIds.filter(id => id !== r.id)
+                              : [...activeIds, r.id];
+                            onUpdateAtaConfig({ selectedRoleIds: next });
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase border transition-all ${
+                            isSelected
+                              ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
+                          }`}
+                        >
+                          {r.roleName} ({filledCount})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1671,15 +1911,15 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
           )}
         </div>
 
-        {/* EDITOR RÁPIDO DE PONTUAÇÃO (RECOLHÍVEL) */}
+        {/* EDITOR RÁPIDO DE CARGOS/FUNÇÕES E PONTUAÇÃO (RECOLHÍVEL) */}
         {showQuickPointsEditor && (
           <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-black uppercase text-amber-900 flex items-center gap-1.5">
-                <Award size={14} /> Editar Pontuação dos Profissionais desta Ata
+                <Award size={14} /> Editar Dois Cargos / Funções e Pontuação dos Profissionais desta Ata
               </h4>
               <span className="text-[10px] font-bold text-amber-700">
-                As alterações refletem na hora no texto da Ata abaixo
+                Ex.: TAE na função de SECRETÁRIO, PROFESSOR na função de DIRETOR / COORD. PED. / BIBLIOTECA
               </span>
             </div>
             {quickPointsItems.length === 0 ? (
@@ -1687,32 +1927,82 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
                 Nenhum servidor atribuído neste recorte ainda.
               </p>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
                 {quickPointsItems.map(it => (
                   <div
                     key={`${it.kind}_${it.id}`}
-                    className="bg-white border border-amber-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                    className="bg-white border border-amber-200/80 rounded-xl px-3 py-2.5 space-y-2"
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-black text-slate-900 truncate uppercase">{it.name}</p>
-                      <p className="text-[10px] font-semibold text-slate-500 truncate">{it.context}</p>
-                      <p className={`text-[9px] font-bold truncate ${it.docsSummary ? 'text-emerald-700' : 'text-amber-600'}`}>
-                        {it.docsSummary || 'Sem CPF/Matrícula no cadastro de Servidores'}
-                      </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-slate-900 truncate uppercase">{it.name}</p>
+                        <p className="text-[10px] font-semibold text-slate-500 truncate">{it.context}</p>
+                        <p className={`text-[9px] font-bold truncate ${it.docsSummary ? 'text-emerald-700' : 'text-amber-600'}`}>
+                          {it.docsSummary || 'Sem CPF/Matrícula no cadastro de Servidores'}
+                        </p>
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Pts"
+                        value={it.points}
+                        onChange={e => {
+                          if (it.kind === 'ROLE') {
+                            onUpdateRoleSlot(it.parentId, it.id, { points: e.target.value });
+                          } else {
+                            onUpdatePackage(it.id, { points: e.target.value });
+                          }
+                        }}
+                        className="w-16 px-2 py-1 bg-amber-50 border border-amber-300 rounded-lg text-center text-xs font-black text-slate-900 outline-none focus:bg-white shrink-0"
+                      />
                     </div>
-                    <input
-                      type="text"
-                      placeholder="Pts"
-                      value={it.points}
-                      onChange={e => {
-                        if (it.kind === 'ROLE') {
-                          onUpdateRoleSlot(it.parentId, it.id, { points: e.target.value });
-                        } else {
-                          onUpdatePackage(it.id, { points: e.target.value });
-                        }
-                      }}
-                      className="w-16 px-2 py-1 bg-amber-50 border border-amber-300 rounded-lg text-center text-xs font-black text-slate-900 outline-none focus:bg-white shrink-0"
-                    />
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100">
+                      <select
+                        value={it.originRole}
+                        onChange={e => {
+                          if (it.kind === 'ROLE') {
+                            onUpdateRoleSlot(it.parentId, it.id, { originRole: e.target.value });
+                          } else {
+                            onUpdatePackage(it.id, { originRole: e.target.value });
+                          }
+                        }}
+                        className="px-2 py-1 bg-indigo-50/50 border border-indigo-200/80 rounded-lg text-[10px] font-bold text-slate-800 outline-none"
+                        title="1º Cargo (Cargo efetivo / de origem)"
+                      >
+                        <option value="">
+                          {it.kind === 'PACKAGE'
+                            ? '1º Cargo: PROFESSOR'
+                            : `1º Cargo: ${it.slotRoleName || 'Da vaga'}`}
+                        </option>
+                        {originCargoOptions.map(opt => (
+                          <option key={opt} value={opt}>
+                            Cargo: {opt}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={it.exercisedFunction}
+                        onChange={e => {
+                          if (it.kind === 'ROLE') {
+                            onUpdateRoleSlot(it.parentId, it.id, { exercisedFunction: e.target.value });
+                          } else {
+                            onUpdatePackage(it.id, { exercisedFunction: e.target.value });
+                          }
+                        }}
+                        className="px-2 py-1 bg-indigo-50/50 border border-indigo-200/80 rounded-lg text-[10px] font-bold text-slate-800 outline-none"
+                        title="2º Cargo / Função exercida"
+                      >
+                        <option value="">
+                          {it.kind === 'PACKAGE'
+                            ? '2º Cargo / Função: Nenhuma'
+                            : `2º Cargo: ${it.slotRoleName || 'Da vaga'}`}
+                        </option>
+                        {exercisedFunctionOptions.map(opt => (
+                          <option key={opt} value={opt}>
+                            Função: {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1899,7 +2189,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
           <span className="flex items-center gap-1.5">
             <Edit3 size={13} className="text-indigo-600 shrink-0" />
             <span>
-              Edição direta na folha: clique em <strong className="text-indigo-700">ATA Nº</strong> para alterar a numeração ou digite a <strong className="text-amber-700">pontuação</strong> diretamente na linha de cada servidor.
+              Edição direta na folha: clique em <strong className="text-indigo-700">ATA Nº</strong> para alterar a numeração, em <strong className="text-indigo-700">+ 2º cargo</strong> para vincular cargo e função (ex.: TAE/Secretário, Professor/Diretor) ou digite a <strong className="text-amber-700">pontuação</strong> na linha de cada servidor.
             </span>
           </span>
           <span className="text-[10px] font-bold text-slate-400 uppercase">

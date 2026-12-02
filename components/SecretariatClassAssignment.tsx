@@ -42,7 +42,10 @@ import {
   StaffRoleSlot,
   AssignmentAtaConfig,
   STAFF_ROLE_CATEGORIES,
+  ORIGIN_CARGO_PRESETS,
+  EXERCISED_FUNCTION_PRESETS,
   getStaffRoleCategoryMeta,
+  resolveDualRoleInfo,
   createDefaultStaffRoles,
   createDefaultAtaConfig,
   resizeRoleSlots,
@@ -91,6 +94,14 @@ const shortTeacherLabel = (name: string) => {
   const parts = clean.split(/\s+/);
   if (parts.length <= 2) return clean;
   return `${parts[0]} ${parts[1][0]}.`;
+};
+
+const inferOriginRoleFromServerType = (serverType?: string): string => {
+  const norm = normalizeText(serverType);
+  if (norm.includes('professor')) return 'PROFESSOR';
+  if (norm.includes('tecnic') || norm.includes('tae')) return 'TAE';
+  if (norm.includes('apoio') || norm.includes('aae')) return 'AAE';
+  return '';
 };
 
 const BOND_LABELS: Record<TeacherBondType, { label: string; color: string }> = {
@@ -660,7 +671,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             slots: (r.slots || []).map(sl => {
               if (sl.id !== slotId) return sl;
               const merged = { ...sl, ...patch };
-              // Se o nome selecionado bater com um servidor do RH, vincula ID e turno automaticamente
+              // Se o nome selecionado bater com um servidor do RH, vincula ID, turno e cargo de origem automaticamente
               if (patch.staffName !== undefined) {
                 const match = staffOptions.find(so => normalizeText(so.name) === normalizeText(patch.staffName));
                 if (match) {
@@ -671,6 +682,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   }
                   if (merged.bondType === 'A_DEFINIR') {
                     merged.bondType = 'EFETIVO';
+                  }
+                  if (patch.originRole === undefined && !sl.originRole) {
+                    const inferred = inferOriginRoleFromServerType(match.serverType);
+                    if (inferred && inferred.toUpperCase() !== r.roleName.toUpperCase()) {
+                      merged.originRole = inferred;
+                    }
                   }
                 } else {
                   merged.staffId = undefined;
@@ -813,10 +830,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         usedNames.add(normalizeText(chosen.name));
         filledCount++;
         const shUp = chosen.shift.toUpperCase();
+        const inferredOrigin = inferOriginRoleFromServerType(chosen.serverType);
         return {
           ...sl,
           staffName: chosen.name,
           staffId: chosen.id,
+          originRole:
+            inferredOrigin && inferredOrigin.toUpperCase() !== role.roleName.toUpperCase()
+              ? inferredOrigin
+              : sl.originRole,
           bondType: 'EFETIVO' as TeacherBondType,
           shift: (shUp === 'MATUTINO' || shUp === 'VESPERTINO' || shUp === 'INTEGRAL' ? shUp : sl.shift) as AssignmentShift | 'INTEGRAL'
         };
@@ -1335,7 +1357,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         Em_Aberto: openCount,
         Servidores_Lotados:
           filledSlots
-            .map(s => `${s.staffName} (${s.shift} • ${BOND_LABELS[s.bondType]?.label || s.bondType})`)
+            .map(s => {
+              const dual = resolveDualRoleInfo({
+                originRole: s.originRole,
+                exercisedFunction: s.exercisedFunction,
+                slotRoleName: r.roleName
+              });
+              const dualTxt = dual.badgeLabel ? ` [${dual.badgeLabel}]` : '';
+              return `${s.staffName}${dualTxt} (${s.shift} • ${BOND_LABELS[s.bondType]?.label || s.bondType})`;
+            })
             .join(' | ') || (r.quantity === 0 ? 'Sem vaga prevista' : 'Vaga(s) em aberto')
       };
     });
@@ -1843,7 +1873,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       <td className="border border-slate-300 px-2 py-1 text-[9px]">
                         {filledSlots.length > 0
                           ? filledSlots
-                              .map(s => `${s.staffName} (${s.shift.slice(0, 3)}${s.notes ? ` - ${s.notes}` : ''})`)
+                              .map(s => {
+                                const dual = resolveDualRoleInfo({
+                                  originRole: s.originRole,
+                                  exercisedFunction: s.exercisedFunction,
+                                  slotRoleName: role.roleName
+                                });
+                                const dualTxt = dual.badgeLabel ? ` [${dual.badgeLabel}]` : '';
+                                return `${s.staffName}${dualTxt} (${s.shift.slice(0, 3)}${s.notes ? ` - ${s.notes}` : ''})`;
+                              })
                               .join(' • ')
                           : role.quantity === 0
                             ? '—'
@@ -2446,6 +2484,39 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               </button>
                             </div>
                           </div>
+
+                          {/* Função Exercida / 2º Cargo do Professor (ex.: Diretor, Coordenador, Biblioteca) */}
+                          {pkg.teacherName.trim() && (
+                            <div className="flex flex-wrap items-center gap-2 bg-indigo-50/50 border border-indigo-100 rounded-xl px-3 py-1.5">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-indigo-700">
+                                2º Cargo / Função Exercida (opcional):
+                              </span>
+                              <select
+                                value={pkg.exercisedFunction || ''}
+                                onChange={e =>
+                                  handleUpdatePackage(pkg.id, {
+                                    exercisedFunction: e.target.value,
+                                    originRole: e.target.value ? pkg.originRole || 'PROFESSOR' : ''
+                                  })
+                                }
+                                className="px-2.5 py-1 bg-white border border-indigo-200 rounded-lg text-[10px] font-black uppercase text-slate-800 outline-none"
+                              >
+                                <option value="">Apenas Regência (Professor)</option>
+                                {Array.from(
+                                  new Set([...EXERCISED_FUNCTION_PRESETS, ...staffRoles.map(r => r.roleName)])
+                                ).map(fn => (
+                                  <option key={fn} value={fn}>
+                                    Na função de {fn}
+                                  </option>
+                                ))}
+                              </select>
+                              {pkg.exercisedFunction && (
+                                <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black uppercase">
+                                  {(pkg.originRole || 'PROFESSOR')} → {pkg.exercisedFunction}
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {/* Turmas Atribuídas ao Pacote + Atalhos Rápidos */}
                           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 border border-slate-100 rounded-2xl px-3.5 py-2.5">
@@ -3182,17 +3253,79 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                       </div>
 
                                       {slot.staffName.trim() && (
-                                        <div className="sm:col-span-12">
-                                          <input
-                                            type="text"
-                                            placeholder="Observação opcional (ex: afastamento, turno específico, setor de readequação...)"
-                                            value={slot.notes || ''}
-                                            onChange={e =>
-                                              handleUpdateRoleSlot(role.id, slot.id, { notes: e.target.value })
-                                            }
-                                            className="w-full px-2.5 py-1 bg-white/80 border border-slate-200/70 rounded-lg text-[11px] font-medium text-slate-600 outline-none"
-                                          />
-                                        </div>
+                                        <>
+                                          <div className="sm:col-span-6">
+                                            <span className="text-[9px] font-black uppercase text-indigo-700 block mb-0.5">
+                                              1º Cargo (Origem / Efetivo)
+                                            </span>
+                                            <select
+                                              value={slot.originRole || ''}
+                                              onChange={e =>
+                                                handleUpdateRoleSlot(role.id, slot.id, { originRole: e.target.value })
+                                              }
+                                              className="w-full px-2 py-1.5 bg-indigo-50/50 border border-indigo-200/80 rounded-lg text-[10px] font-black uppercase text-slate-800 outline-none focus:bg-white"
+                                            >
+                                              <option value="">Mesmo da vaga ({role.roleName})</option>
+                                              {Array.from(
+                                                new Set([...ORIGIN_CARGO_PRESETS, ...staffRoles.map(r => r.roleName)])
+                                              ).map(opt => (
+                                                <option key={opt} value={opt}>
+                                                  Cargo: {opt}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+
+                                          <div className="sm:col-span-6">
+                                            <div className="flex items-center justify-between mb-0.5">
+                                              <span className="text-[9px] font-black uppercase text-indigo-700">
+                                                2º Cargo / Função Exercida
+                                              </span>
+                                              {(() => {
+                                                const dual = resolveDualRoleInfo({
+                                                  originRole: slot.originRole,
+                                                  exercisedFunction: slot.exercisedFunction,
+                                                  slotRoleName: role.roleName
+                                                });
+                                                return dual.badgeLabel ? (
+                                                  <span className="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[8px] font-black uppercase">
+                                                    {dual.badgeLabel}
+                                                  </span>
+                                                ) : null;
+                                              })()}
+                                            </div>
+                                            <select
+                                              value={slot.exercisedFunction || ''}
+                                              onChange={e =>
+                                                handleUpdateRoleSlot(role.id, slot.id, {
+                                                  exercisedFunction: e.target.value
+                                                })
+                                              }
+                                              className="w-full px-2 py-1.5 bg-indigo-50/50 border border-indigo-200/80 rounded-lg text-[10px] font-black uppercase text-slate-800 outline-none focus:bg-white"
+                                            >
+                                              <option value="">Mesmo da vaga ({role.roleName})</option>
+                                              {Array.from(
+                                                new Set([...EXERCISED_FUNCTION_PRESETS, ...staffRoles.map(r => r.roleName)])
+                                              ).map(opt => (
+                                                <option key={opt} value={opt}>
+                                                  Função: {opt}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+
+                                          <div className="sm:col-span-12">
+                                            <input
+                                              type="text"
+                                              placeholder="Observação opcional (ex: afastamento, turno específico, setor de readequação...)"
+                                              value={slot.notes || ''}
+                                              onChange={e =>
+                                                handleUpdateRoleSlot(role.id, slot.id, { notes: e.target.value })
+                                              }
+                                              className="w-full px-2.5 py-1 bg-white/80 border border-slate-200/70 rounded-lg text-[11px] font-medium text-slate-600 outline-none"
+                                            />
+                                          </div>
+                                        </>
                                       )}
                                     </div>
                                   ))}

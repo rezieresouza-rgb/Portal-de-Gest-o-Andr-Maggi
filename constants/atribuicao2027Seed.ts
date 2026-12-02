@@ -24,6 +24,8 @@ export interface AssignmentPackage {
   staffId?: string;
   bondType: TeacherBondType;
   color: string;       // hex color key from PACKAGE_COLOR_PALETTE
+  originRole?: string;         // cargo efetivo / de origem (padrão 'PROFESSOR' quando há função vinculada)
+  exercisedFunction?: string;  // 2º cargo / função exercida (ex: 'DIRETOR', 'COORD. PED.', 'BIBLIOTECA')
   points?: string;     // pontuação do servidor no processo de atribuição (PAS)
   notes?: string;
 }
@@ -96,9 +98,96 @@ export interface StaffRoleSlot {
   staffId?: string;
   bondType: TeacherBondType;
   shift: AssignmentShift | 'INTEGRAL';
+  originRole?: string;        // cargo efetivo / de origem (ex: 'TAE', 'PROFESSOR', 'AAE')
+  exercisedFunction?: string; // 2º cargo ou função exercida (ex: 'SECRETÁRIO', 'DIRETOR', 'COORD. PED.', 'BIBLIOTECA')
   points?: string; // pontuação no processo de atribuição (PAS)
   notes?: string;
 }
+
+export const ORIGIN_CARGO_PRESETS: string[] = [
+  'PROFESSOR',
+  'TAE',
+  'AAE',
+  'AAE / NUTRIÇÃO',
+  'AAE / LIMPEZA',
+  'AAE / VIGILÂNCIA',
+  'MILITAR / GESTÃO'
+];
+
+export const EXERCISED_FUNCTION_PRESETS: string[] = [
+  'DIRETOR',
+  'COORD. PED.',
+  'SECRETÁRIO',
+  'BIBLIOTECA',
+  'APA',
+  'SRM/PROF',
+  'PAE 02',
+  'MEDIAÇÃO',
+  'GEST. EDUC.',
+  'MONITOR',
+  'EDUCARTE/PROF',
+  'TAE',
+  'NUTRIÇÃO',
+  'LIMPEZA',
+  'VIGILÂNCIA',
+  'READEQ./PROF',
+  'READEQ/TAE',
+  'READEQ./AAE',
+  'REGÊNCIA DE CLASSE'
+];
+
+export const resolveDualRoleInfo = (params: {
+  originRole?: string;
+  exercisedFunction?: string;
+  slotRoleName?: string;
+  isTeacherPackage?: boolean;
+}): { origin: string; fn: string; ataPhrase: string; badgeLabel: string } => {
+  const rawOrigin = String(params.originRole || '').trim();
+  const rawFn = String(params.exercisedFunction || '').trim();
+  const slotRole = String(params.slotRoleName || '').trim();
+
+  let origin = rawOrigin;
+  let fn = rawFn;
+
+  if (params.isTeacherPackage) {
+    if (!origin && fn) {
+      origin = 'PROFESSOR';
+    }
+  } else {
+    if (origin && !fn && slotRole && origin.toUpperCase() !== slotRole.toUpperCase()) {
+      fn = slotRole;
+    }
+    if (!origin && fn && slotRole && fn.toUpperCase() !== slotRole.toUpperCase()) {
+      origin = slotRole;
+    }
+  }
+
+  if (origin && fn && origin.toUpperCase() !== fn.toUpperCase()) {
+    return {
+      origin,
+      fn,
+      ataPhrase: `, cargo ${origin} na função de ${fn}`,
+      badgeLabel: `${origin} → ${fn}`
+    };
+  }
+  if (origin && (!slotRole || origin.toUpperCase() !== slotRole.toUpperCase())) {
+    return {
+      origin,
+      fn: '',
+      ataPhrase: `, cargo ${origin}`,
+      badgeLabel: origin
+    };
+  }
+  if (fn && (!slotRole || fn.toUpperCase() !== slotRole.toUpperCase())) {
+    return {
+      origin: '',
+      fn,
+      ataPhrase: `, na função de ${fn}`,
+      badgeLabel: fn
+    };
+  }
+  return { origin: '', fn: '', ataPhrase: '', badgeLabel: '' };
+};
 
 export interface StaffRoleQuota {
   id: string;
@@ -200,7 +289,8 @@ export interface AssignmentAtaConfig {
   schoolAddress: string;            // endereço completo na cláusula inicial
   normativeRef: string;             // Portaria e Instrução Normativa SEDUC-MT
   scopeMode: AtaScopeMode;          // 'CARGOS' | 'AULAS' | 'COMPLETA'
-  selectedRoleFilter: string;       // 'ALL' | 'CAT:READEQUADOS' | ... | role.id
+  selectedRoleFilter: string;       // 'ALL' | 'MULTI' | 'CAT:READEQUADOS' | ... | role.id
+  selectedRoleIds?: string[];       // lista de role.id quando selectedRoleFilter === 'MULTI'
   selectedDisciplineFilter: string; // 'ALL' | discipline.id
   audienceClause: string;           // ex: 'que estão atribuídos em cargos de Readequação no ano de 2026,'
   introStartClause: string;         // opcional customização da frase "A atribuição iniciou..."
@@ -224,6 +314,7 @@ export const createDefaultAtaConfig = (year: number = 2027): AssignmentAtaConfig
     normativeRef: `PORTARIA Nº 878/${prevYear}/GS/SEDUC/MT e INSTRUÇÃO NORMATIVA nº 008/${prevYear}/GS/SEDUC/MT`,
     scopeMode: 'COMPLETA',
     selectedRoleFilter: 'ALL',
+    selectedRoleIds: [],
     selectedDisciplineFilter: 'ALL',
     audienceClause: '',
     introStartClause: '',
