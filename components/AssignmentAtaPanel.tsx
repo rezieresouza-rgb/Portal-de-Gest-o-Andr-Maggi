@@ -1047,16 +1047,16 @@ const sanitizeAtaRecordForDb = (item: Partial<ArchivedAssignmentAta>): ArchivedA
     id: ensureValidAtaUuid(item.id),
     number: safeNum,
     year: parsedYear,
-    formatted_number: String(item.formatted_number || '001/2026/PAS 2027').trim(),
+    formatted_number: String(item.formatted_number || '').trim() || `${String(safeNum).padStart(3, '0')}/${parsedYear}`,
     module_source: String(item.module_source || 'SECRETARIA').trim(),
     category: String(item.category || 'GESTAO_ALINHAMENTO').trim(),
-    pauta_assunto: String(item.pauta_assunto || 'PROCESSO DE ATRIBUIÇÃO DE AULAS').trim(),
+    pauta_assunto: String(item.pauta_assunto || '').trim() || 'Ata Escolar',
     meeting_date: safeDate,
     meeting_time_start: String(item.meeting_time_start || '08:00').trim(),
     meeting_time_end: String(item.meeting_time_end || item.meeting_time_start || '08:00').trim(),
     location: String(item.location || 'Escola Estadual Cívico-Militar André Antônio Maggi').trim(),
     participants: Array.isArray(item.participants) ? item.participants : [],
-    objectives: String(item.objectives || 'Processo de Atribuição de Cargos/Aulas').trim(),
+    objectives: String(item.objectives || '').trim(),
     content_deliberations: String(item.content_deliberations || '').trim(),
     forwarding_actions: String(item.forwarding_actions || '').trim(),
     signatory_name: String(item.signatory_name || 'Secretaria Escolar').trim(),
@@ -1067,10 +1067,25 @@ const sanitizeAtaRecordForDb = (item: Partial<ArchivedAssignmentAta>): ArchivedA
 };
 
 const isPasAssignmentAtaRecord = (a: Partial<ArchivedAssignmentAta>): boolean => {
+  const cat = String(a.category || '').toUpperCase();
+  const mod = String(a.module_source || '').toUpperCase();
+  if (
+    mod === 'CIVICO_MILITAR' ||
+    cat === 'DISCIPLINAR' ||
+    cat === 'PAIS_RESPONSAVEIS' ||
+    cat === 'CONSELHO_CLASSE'
+  ) {
+    return false;
+  }
   const num = String(a.formatted_number || '');
   const pauta = String(a.pauta_assunto || '');
   const obj = String(a.objectives || '');
-  return /PAS/i.test(num) || /ATRIBUI[ÇC][ÃA]O/i.test(pauta) || /ATRIBUI[ÇC][ÃA]O/i.test(obj);
+  return (
+    /\bPAS\b/i.test(num) ||
+    /ATRIBUI[ÇC][ÃA]O\s+DE\s+(AULAS|CARGOS|FUN[ÇC][ÕO]ES)/i.test(pauta) ||
+    /PROCESSO\s+DE\s+ATRIBUI[ÇC][ÃA]O/i.test(pauta) ||
+    /PROCESSO\s+DE\s+ATRIBUI[ÇC][ÃA]O\s+DE\s+CARGOS\/AULAS/i.test(obj)
+  );
 };
 
 export const computeNextAtaNumber = (current: string, activeYear: number): string => {
