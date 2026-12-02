@@ -362,10 +362,14 @@ export const buildAssignmentAtaContent = (params: {
       return d.id === cfg.selectedDisciplineFilter;
     });
 
+    const classFilter = cfg.classFilterMode || 'ALL';
     targetDisciplines.forEach(disc => {
-      const discPackages = plan.packages.filter(
-        p => p.disciplineId === disc.id && p.teacherName.trim().length > 0
-      );
+      const discPackages = plan.packages.filter(p => {
+        if (p.disciplineId !== disc.id || p.teacherName.trim().length === 0) return false;
+        if (classFilter === 'REGULAR') return !p.isAdditional;
+        if (classFilter === 'ADICIONAL') return !!p.isAdditional;
+        return true;
+      });
       if (discPackages.length === 0) return;
 
       const orderedPkgs = cfg.sortByPoints
@@ -386,25 +390,29 @@ export const buildAssignmentAtaContent = (params: {
         const matClasses = (st?.classrooms || []).filter(c => c.shift === 'MATUTINO').map(c => c.label);
         const vespClasses = (st?.classrooms || []).filter(c => c.shift === 'VESPERTINO').map(c => c.label);
         const totalAlloc = st?.allocatedHours || 0;
+        const aulasWord = pkg.isAdditional ? 'aulas adicionais' : 'aulas';
 
         let assignmentPhrase = '';
         if (totalAlloc > 0) {
           if (matClasses.length > 0 && vespClasses.length > 0) {
-            assignmentPhrase = `atribuiu ${totalAlloc} aulas de ${disc.name}, sendo ${st?.matutinoHours || 0}h no turno matutino (${matClasses.join(', ')}) e ${st?.vespertinoHours || 0}h no turno vespertino (${vespClasses.join(', ')})`;
+            assignmentPhrase = `atribuiu ${totalAlloc} ${aulasWord} de ${disc.name}, sendo ${st?.matutinoHours || 0}h no turno matutino (${matClasses.join(', ')}) e ${st?.vespertinoHours || 0}h no turno vespertino (${vespClasses.join(', ')})`;
           } else if (matClasses.length > 0) {
-            assignmentPhrase = `atribuiu ${totalAlloc} aulas de ${disc.name} para o turno matutino (${matClasses.join(', ')})`;
+            assignmentPhrase = `atribuiu ${totalAlloc} ${aulasWord} de ${disc.name} para o turno matutino (${matClasses.join(', ')})`;
           } else {
-            assignmentPhrase = `atribuiu ${totalAlloc} aulas de ${disc.name} para o turno vespertino (${vespClasses.join(', ')})`;
+            assignmentPhrase = `atribuiu ${totalAlloc} ${aulasWord} de ${disc.name} para o turno vespertino (${vespClasses.join(', ')})`;
           }
         } else {
-          assignmentPhrase = `atribuiu o ${pkg.name} (${pkg.targetHours}h) de ${disc.name}`;
+          assignmentPhrase = pkg.isAdditional
+            ? `atribuiu ${pkg.targetHours} aulas adicionais (${pkg.name}) de ${disc.name}`
+            : `atribuiu o ${pkg.name} (${pkg.targetHours}h) de ${disc.name}`;
         }
 
         const notesText = pkg.notes?.trim() ? ` — ${pkg.notes.trim()}` : '';
         const afterPointsText = `, ${assignmentPhrase}${notesText};`;
+        const discLabel = pkg.isAdditional ? `${disc.name} (Adicionais)` : disc.name;
         const participantRoleLabel = dual.fn
-          ? `Professor(a) — ${disc.name} • Função: ${dual.fn}`
-          : `Professor(a) — ${disc.name}`;
+          ? `Professor(a) — ${discLabel} • Função: ${dual.fn}`
+          : `Professor(a) — ${discLabel}`;
         registerParticipant(fullName, participantRoleLabel, matchedStaff);
 
         return {
@@ -457,6 +465,8 @@ export const buildAssignmentAtaContent = (params: {
       autoIntroStart = 'A atribuição dos cargos e funções da unidade escolar ocorreu conforme a classificação e escolha dos profissionais, ficando da seguinte maneira:';
     }
   } else if (cfg.scopeMode === 'AULAS') {
+    const isAdic = cfg.classFilterMode === 'ADICIONAL';
+    const prefix = isAdic ? 'A atribuição de aulas adicionais' : 'A atribuição';
     if (cfg.selectedDisciplineFilter === 'MULTI' && (cfg.selectedDisciplineIds || []).length > 0) {
       const names = plan.disciplines
         .filter(d => (cfg.selectedDisciplineIds || []).includes(d.id))
@@ -465,12 +475,14 @@ export const buildAssignmentAtaContent = (params: {
         names.length > 1
           ? `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`
           : names[0] || 'regência';
-      autoIntroStart = `A atribuição iniciou pelos(as) professores(as) das disciplinas de ${joinedNames}, ficando da seguinte maneira:`;
+      autoIntroStart = `${prefix} iniciou pelos(as) professores(as) das disciplinas de ${joinedNames}, ficando da seguinte maneira:`;
     } else if (cfg.selectedDisciplineFilter !== 'ALL' && cfg.selectedDisciplineFilter !== 'MULTI') {
       const dObj = disciplineMap.get(cfg.selectedDisciplineFilter);
-      autoIntroStart = `A atribuição iniciou pelos(as) professores(as) da disciplina de ${dObj?.name || 'regência'}, ficando da seguinte maneira:`;
+      autoIntroStart = `${prefix} iniciou pelos(as) professores(as) da disciplina de ${dObj?.name || 'regência'}, ficando da seguinte maneira:`;
     } else {
-      autoIntroStart = 'A atribuição de aulas por disciplina e turno ocorreu conforme a classificação dos docentes, ficando da seguinte maneira:';
+      autoIntroStart = isAdic
+        ? 'A atribuição de aulas adicionais por disciplina e turno ocorreu conforme a classificação dos docentes, ficando da seguinte maneira:'
+        : 'A atribuição de aulas por disciplina e turno ocorreu conforme a classificação dos docentes, ficando da seguinte maneira:';
     }
   } else {
     autoIntroStart = 'A atribuição de cargos e aulas na unidade escolar ocorreu conforme a classificação dos profissionais presentes, ficando da seguinte maneira:';
@@ -1306,7 +1318,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
   const cfg = ata.cfg;
 
   // Aplica presets rápidos de 1 clique
-  const applyPreset = (preset: 'READEQUADOS' | 'CARGOS' | 'AULAS' | 'COMPLETA') => {
+  const applyPreset = (preset: 'READEQUADOS' | 'CARGOS' | 'AULAS' | 'ADICIONAIS' | 'COMPLETA') => {
     const prevYear = activeYear - 1;
     if (preset === 'READEQUADOS') {
       onUpdateAtaConfig({
@@ -1326,6 +1338,15 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
       onUpdateAtaConfig({
         scopeMode: 'AULAS',
         selectedDisciplineFilter: 'ALL',
+        classFilterMode: 'ALL',
+        audienceClause: '',
+        introStartClause: ''
+      });
+    } else if (preset === 'ADICIONAIS') {
+      onUpdateAtaConfig({
+        scopeMode: 'AULAS',
+        selectedDisciplineFilter: 'ALL',
+        classFilterMode: 'ADICIONAL',
         audienceClause: '',
         introStartClause: ''
       });
@@ -1334,6 +1355,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         scopeMode: 'COMPLETA',
         selectedRoleFilter: 'ALL',
         selectedDisciplineFilter: 'ALL',
+        classFilterMode: 'ALL',
         audienceClause: '',
         introStartClause: ''
       });
@@ -1516,9 +1538,12 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
     if (cfg.scopeMode === 'AULAS' || cfg.scopeMode === 'COMPLETA') {
       const multiDiscSet = new Set(cfg.selectedDisciplineIds || []);
+      const classFilter = cfg.classFilterMode || 'ALL';
       plan.packages
         .filter(p => {
           if (!p.teacherName.trim()) return false;
+          if (classFilter === 'REGULAR' && p.isAdditional) return false;
+          if (classFilter === 'ADICIONAL' && !p.isAdditional) return false;
           if (cfg.selectedDisciplineFilter === 'ALL') return true;
           if (cfg.selectedDisciplineFilter === 'MULTI') {
             return multiDiscSet.size === 0 ? true : multiDiscSet.has(p.disciplineId);
@@ -1538,7 +1563,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             id: p.id,
             parentId: p.disciplineId,
             name: st?.name || p.teacherName,
-            context: `${disciplineMap.get(p.disciplineId)?.name || ''} • ${p.name}`,
+            context: `${disciplineMap.get(p.disciplineId)?.name || ''} • ${p.name}${p.isAdditional ? ' (ADICIONAL)' : ''}`,
             docsSummary: docs,
             originRole: p.originRole || '',
             exercisedFunction: p.exercisedFunction || '',
@@ -1548,7 +1573,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     }
 
     return list;
-  }, [cfg.scopeMode, cfg.selectedRoleFilter, cfg.selectedRoleIds, cfg.selectedDisciplineFilter, cfg.selectedDisciplineIds, staffRoles, plan.packages, disciplineMap, staffOptions]);
+  }, [cfg.scopeMode, cfg.selectedRoleFilter, cfg.selectedRoleIds, cfg.selectedDisciplineFilter, cfg.selectedDisciplineIds, cfg.classFilterMode, staffRoles, plan.packages, disciplineMap, staffOptions]);
 
   return (
     <div className="space-y-5">
@@ -1654,12 +1679,23 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             type="button"
             onClick={() => applyPreset('AULAS')}
             className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all flex items-center gap-1 ${
-              cfg.scopeMode === 'AULAS'
+              cfg.scopeMode === 'AULAS' && cfg.classFilterMode !== 'ADICIONAL'
                 ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
           >
             <Users size={11} /> Aulas / Professores
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('ADICIONAIS')}
+            className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all flex items-center gap-1 ${
+              cfg.scopeMode === 'AULAS' && cfg.classFilterMode === 'ADICIONAL'
+                ? 'bg-orange-600 text-white border-orange-700 shadow-xs'
+                : 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100'
+            }`}
+          >
+            <Sparkles size={11} /> Aulas Adicionais
           </button>
           <button
             type="button"
@@ -1800,26 +1836,47 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             </div>
           )}
 
-          {/* Filtro específico de Disciplina (quando AULAS ou COMPLETA) */}
+          {/* Filtro específico de Disciplina e Tipo de Aula (quando AULAS ou COMPLETA) */}
           {(cfg.scopeMode === 'AULAS' || cfg.scopeMode === 'COMPLETA') && (
             <div className="sm:col-span-2 space-y-2">
-              <div>
-                <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">
-                  Filtrar Disciplina na Ata
-                </label>
-                <select
-                  value={cfg.selectedDisciplineFilter}
-                  onChange={e => onUpdateAtaConfig({ selectedDisciplineFilter: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
-                >
-                  <option value="ALL">Todas as Disciplinas ({plan.disciplines.length})</option>
-                  <option value="MULTI">Selecionar 2 ou mais disciplinas específicas...</option>
-                  {plan.disciplines.map(d => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.weeklyHours}h/turma)
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">
+                    Filtrar Disciplina na Ata
+                  </label>
+                  <select
+                    value={cfg.selectedDisciplineFilter}
+                    onChange={e => onUpdateAtaConfig({ selectedDisciplineFilter: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                  >
+                    <option value="ALL">Todas as Disciplinas ({plan.disciplines.length})</option>
+                    <option value="MULTI">Selecionar 2 ou mais disciplinas...</option>
+                    {plan.disciplines.map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.weeklyHours}h/turma)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[9px] font-black uppercase text-orange-600 block mb-1">
+                    Tipo de Aulas na Ata
+                  </label>
+                  <select
+                    value={cfg.classFilterMode || 'ALL'}
+                    onChange={e =>
+                      onUpdateAtaConfig({
+                        classFilterMode: e.target.value as 'ALL' | 'REGULAR' | 'ADICIONAL'
+                      })
+                    }
+                    className="w-full px-3 py-2 bg-orange-50/50 border border-orange-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                  >
+                    <option value="ALL">Todas (Regulares + Adicionais)</option>
+                    <option value="REGULAR">Apenas Aulas Regulares</option>
+                    <option value="ADICIONAL">Apenas Aulas Adicionais</option>
+                  </select>
+                </div>
               </div>
 
               {cfg.selectedDisciplineFilter === 'MULTI' && (

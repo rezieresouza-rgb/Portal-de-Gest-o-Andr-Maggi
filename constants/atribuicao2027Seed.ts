@@ -26,6 +26,7 @@ export interface AssignmentPackage {
   color: string;       // hex color key from PACKAGE_COLOR_PALETTE
   originRole?: string;         // cargo efetivo / de origem (padrão 'PROFESSOR' quando há função vinculada)
   exercisedFunction?: string;  // 2º cargo / função exercida (ex: 'DIRETOR', 'COORD. PED.', 'BIBLIOTECA')
+  isAdditional?: boolean;      // true quando se trata de Aulas Adicionais (extensão de jornada)
   points?: string;     // pontuação do servidor no processo de atribuição (PAS)
   notes?: string;
 }
@@ -293,6 +294,7 @@ export interface AssignmentAtaConfig {
   selectedRoleIds?: string[];       // lista de role.id quando selectedRoleFilter === 'MULTI'
   selectedDisciplineFilter: string; // 'ALL' | 'MULTI' | discipline.id
   selectedDisciplineIds?: string[]; // lista de discipline.id quando selectedDisciplineFilter === 'MULTI'
+  classFilterMode?: 'ALL' | 'REGULAR' | 'ADICIONAL'; // filtra regulares vs aulas adicionais na Ata
   audienceClause: string;           // ex: 'que estão atribuídos em cargos de Readequação no ano de 2026,'
   introStartClause: string;         // opcional customização da frase "A atribuição iniciou..."
   extraNotes: string;               // observações/deliberações extras antes do encerramento
@@ -318,6 +320,7 @@ export const createDefaultAtaConfig = (year: number = 2027): AssignmentAtaConfig
     selectedRoleIds: [],
     selectedDisciplineFilter: 'ALL',
     selectedDisciplineIds: [],
+    classFilterMode: 'ALL',
     audienceClause: '',
     introStartClause: '',
     extraNotes: '',

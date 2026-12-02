@@ -125,10 +125,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   // Interação da Matriz (Modo Pincel / Popover)
   const [brushPackageId, setBrushPackageId] = useState<string | null>(null);
   const [isMultiDisciplineBrush, setIsMultiDisciplineBrush] = useState<boolean>(true);
+  const [isAdditionalBrushMode, setIsAdditionalBrushMode] = useState<boolean>(false);
   const [isEraserActive, setIsEraserActive] = useState<boolean>(false);
   const [matrixDisciplineFilter, setMatrixDisciplineFilter] = useState<string>('ALL');
   const [activeCellPicker, setActiveCellPicker] = useState<{ disciplineId: string; classroomId: string } | null>(null);
   const [cellPickerSearch, setCellPickerSearch] = useState<string>('');
+  const [cellPickerAssignAsAdditional, setCellPickerAssignAsAdditional] = useState<boolean>(false);
 
   // Busca na aba Professores e Pacotes
   const [teacherSearch, setTeacherSearch] = useState<string>('');
@@ -492,8 +494,14 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     const filledPackagesCount = plan.packages.length - openPackagesCount;
 
     const uniqueTeachers = new Set<string>();
+    let additionalPackagesCount = 0;
+    let totalAdditionalAllocatedHours = 0;
     plan.packages.forEach(p => {
       if (p.teacherName.trim()) uniqueTeachers.add(normalizeText(p.teacherName));
+      if (p.isAdditional) {
+        additionalPackagesCount++;
+        totalAdditionalAllocatedHours += packageStats.get(p.id)?.allocatedHours || 0;
+      }
     });
 
     const pctAllocated = totalSchoolHours > 0 ? Math.round((totalAllocatedHours / totalSchoolHours) * 100) : 0;
@@ -508,10 +516,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       totalPlannedResiduals,
       openPackagesCount,
       filledPackagesCount,
+      additionalPackagesCount,
+      totalAdditionalAllocatedHours,
       uniqueTeachersCount: uniqueTeachers.size,
       pctAllocated
     };
-  }, [plan.disciplines, plan.packages, matutinoClasses.length, vespertinoClasses.length, disciplineStats]);
+  }, [plan.disciplines, plan.packages, matutinoClasses.length, vespertinoClasses.length, disciplineStats, packageStats]);
 
   // Consolidação por Professor (Visão por Professor)
   const teacherConsolidation = useMemo(() => {
@@ -531,9 +541,13 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         disciplineIds: Set<string>;
         targetHoursTotal: number;
         allocatedHoursTotal: number;
+        regularTargetHours: number;
+        additionalTargetHours: number;
+        regularAllocatedHours: number;
+        additionalAllocatedHours: number;
         matutinoHours: number;
         vespertinoHours: number;
-        classrooms: Array<{ disciplineName: string; classroom: AssignmentClassroom; hours: number }>;
+        classrooms: Array<{ disciplineName: string; classroom: AssignmentClassroom; hours: number; isAdditional: boolean }>;
       }
     >();
 
@@ -556,6 +570,10 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
           disciplineIds: new Set(),
           targetHoursTotal: 0,
           allocatedHoursTotal: 0,
+          regularTargetHours: 0,
+          additionalTargetHours: 0,
+          regularAllocatedHours: 0,
+          additionalAllocatedHours: 0,
           matutinoHours: 0,
           vespertinoHours: 0,
           classrooms: []
@@ -575,17 +593,23 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         entry.disciplines.add(disc.name);
         entry.disciplineIds.add(disc.id);
       }
-      entry.targetHoursTotal += Number(pkg.targetHours) || 0;
+      const pkgTarget = Number(pkg.targetHours) || 0;
+      entry.targetHoursTotal += pkgTarget;
+      if (pkg.isAdditional) entry.additionalTargetHours += pkgTarget;
+      else entry.regularTargetHours += pkgTarget;
 
       if (st && disc) {
         entry.allocatedHoursTotal += st.allocatedHours;
+        if (pkg.isAdditional) entry.additionalAllocatedHours += st.allocatedHours;
+        else entry.regularAllocatedHours += st.allocatedHours;
         entry.matutinoHours += st.matutinoHours;
         entry.vespertinoHours += st.vespertinoHours;
         st.classrooms.forEach(cls => {
           entry.classrooms.push({
             disciplineName: disc.name,
             classroom: cls,
-            hours: disc.weeklyHours
+            hours: disc.weeklyHours,
+            isAdditional: !!pkg.isAdditional
           });
         });
       }
@@ -937,7 +961,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     });
   };
 
-  // Atribui um professor a uma célula de QUALQUER disciplina (reutiliza ou cria pacote complementar automaticamente)
+  // Atribui um professor a uma célula de QUALQUER disciplina (regular ou Aulas Adicionais)
   const assignTeacherToDisciplineCell = (
     teacher: {
       teacherName: string;
@@ -950,7 +974,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     },
     disciplineId: string,
     classroomId: string,
-    toggleIfSame: boolean = false
+    toggleIfSame: boolean = false,
+    isAdditional: boolean = false
   ) => {
     const cleanName = teacher.teacherName.trim();
     if (!cleanName) return;
@@ -964,7 +989,10 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       let nextPackages = [...prev.packages];
 
       let targetPkg = nextPackages.find(
-        p => p.disciplineId === disciplineId && normalizeText(p.teacherName) === normTarget
+        p =>
+          p.disciplineId === disciplineId &&
+          normalizeText(p.teacherName) === normTarget &&
+          Boolean(p.isAdditional) === Boolean(isAdditional)
       );
 
       if (targetPkg) {
@@ -973,8 +1001,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
           return { ...prev, allocations: nextAlloc };
         }
         nextAlloc[key] = targetPkg.id;
-        // Se for pacote complementar criado automaticamente, acompanha a carga alocada quando ultrapassar
-        if (targetPkg.name.includes('(Compl.)')) {
+        // Se for pacote complementar ou adicional criado automaticamente, acompanha a carga alocada quando ultrapassar
+        if (targetPkg.name.includes('(Compl.)') || targetPkg.isAdditional) {
           const newAllocHours = Object.entries(nextAlloc).reduce((acc, [ak, pid]) => {
             if (pid !== targetPkg!.id) return acc;
             const [dId] = ak.split('::');
@@ -1000,7 +1028,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       const newPkg: AssignmentPackage = {
         id: `pkg_${disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         disciplineId,
-        name: `Pacote ${discCount + 1} (Compl.)`,
+        name: isAdditional ? 'Aulas Adicionais' : `Pacote ${discCount + 1} (Compl.)`,
         targetHours: weeklyHours,
         teacherName: cleanName,
         staffId: teacher.staffId || sameTeacherAnyPkg?.staffId,
@@ -1008,6 +1036,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         color: colorId,
         originRole: teacher.originRole || sameTeacherAnyPkg?.originRole,
         exercisedFunction: teacher.exercisedFunction || sameTeacherAnyPkg?.exercisedFunction,
+        isAdditional,
         points: teacher.points || sameTeacherAnyPkg?.points
       };
 
@@ -1017,7 +1046,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     });
   };
 
-  // Adiciona uma nova disciplina (pacote complementar) a um professor já existente
+  // Adiciona uma nova disciplina ou um pacote de Aulas Adicionais a um professor já existente
   const handleAddDisciplineToTeacher = (
     teacher: {
       displayName: string;
@@ -1028,17 +1057,21 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       exercisedFunction?: string;
       bondTypes: Set<TeacherBondType>;
     },
-    disciplineId: string
+    disciplineId: string,
+    isAdditional: boolean = false
   ) => {
     if (!disciplineId) return;
     const discStat = disciplineStats.find(d => d.discipline.id === disciplineId);
     const existingInDisc = plan.packages.filter(p => p.disciplineId === disciplineId);
     const alreadyHas = existingInDisc.find(
-      p => normalizeText(p.teacherName) === normalizeText(teacher.displayName)
+      p =>
+        normalizeText(p.teacherName) === normalizeText(teacher.displayName) &&
+        Boolean(p.isAdditional) === Boolean(isAdditional)
     );
     if (alreadyHas) {
       setMatrixDisciplineFilter(disciplineId);
       setBrushPackageId(alreadyHas.id);
+      setIsAdditionalBrushMode(isAdditional);
       setIsEraserActive(false);
       setSubTab('matriz');
       return;
@@ -1058,7 +1091,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     const newPkg: AssignmentPackage = {
       id: `pkg_${disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       disciplineId,
-      name: `Pacote ${existingInDisc.length + 1} (Compl.)`,
+      name: isAdditional ? 'Aulas Adicionais' : `Pacote ${existingInDisc.length + 1} (Compl.)`,
       targetHours: suggestedHours,
       teacherName: teacher.displayName,
       staffId: teacher.staffId,
@@ -1066,6 +1099,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       color: teacher.color,
       originRole: teacher.originRole,
       exercisedFunction: teacher.exercisedFunction,
+      isAdditional,
       points: teacher.points
     };
 
@@ -1086,19 +1120,34 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
     if (brushPackageId) {
       const brushPkg = packageMap.get(brushPackageId);
+      // Se o modo "Pintar como Adicional" estiver ativo e o pincel selecionado for de pacote regular,
+      // cria/reutiliza o pacote de Aulas Adicionais desse professor na disciplina clicada
+      if (brushPkg && isAdditionalBrushMode && !brushPkg.isAdditional && brushPkg.teacherName.trim()) {
+        if (brushPkg.disciplineId === disciplineId || isMultiDisciplineBrush) {
+          assignTeacherToDisciplineCell(brushPkg, disciplineId, classroomId, true, true);
+          return;
+        }
+      }
       if (brushPkg && brushPkg.disciplineId === disciplineId) {
         // Toggle: se já pertence ao pacote ativo, limpa; senão atribui
         setCellAllocation(disciplineId, classroomId, currentPkgId === brushPackageId ? null : brushPackageId);
         return;
       }
       if (brushPkg && isMultiDisciplineBrush && brushPkg.teacherName.trim()) {
-        assignTeacherToDisciplineCell(brushPkg, disciplineId, classroomId, true);
+        assignTeacherToDisciplineCell(
+          brushPkg,
+          disciplineId,
+          classroomId,
+          true,
+          Boolean(brushPkg.isAdditional || isAdditionalBrushMode)
+        );
         return;
       }
     }
 
     // Abre seletor rápido modal na célula
     setCellPickerSearch('');
+    setCellPickerAssignAsAdditional(isAdditionalBrushMode);
     setActiveCellPicker(prev =>
       prev && prev.disciplineId === disciplineId && prev.classroomId === classroomId
         ? null
@@ -1125,21 +1174,26 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     });
   };
 
-  const handleAddPackage = (disciplineId: string) => {
+  const handleAddPackage = (disciplineId: string, isAdditional: boolean = false) => {
     const existing = plan.packages.filter(p => p.disciplineId === disciplineId);
     const nextNum = existing.length + 1;
     const discStat = disciplineStats.find(d => d.discipline.id === disciplineId);
     const suggestedHours =
-      discStat && discStat.plannedResidualHours > 0 ? discStat.plannedResidualHours : 24;
+      discStat && discStat.plannedResidualHours > 0
+        ? discStat.plannedResidualHours
+        : isAdditional
+          ? discStat?.discipline.weeklyHours || 4
+          : 24;
     const colorIdx = (plan.packages.length + nextNum) % PACKAGE_COLOR_PALETTE.length;
 
     const newPkg: AssignmentPackage = {
       id: `pkg_${disciplineId}_${Date.now()}`,
       disciplineId,
-      name: `Pacote ${nextNum}`,
+      name: isAdditional ? 'Aulas Adicionais' : `Pacote ${nextNum}`,
       targetHours: suggestedHours,
       teacherName: '',
-      bondType: 'A_DEFINIR',
+      bondType: isAdditional ? 'EFETIVO' : 'A_DEFINIR',
+      isAdditional,
       color: PACKAGE_COLOR_PALETTE[colorIdx].id
     };
 
@@ -1487,7 +1541,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
         pacotesRows.push({
           Disciplina: ds.discipline.name,
-          Pacote: pkg.name,
+          Pacote: pkg.isAdditional ? `${pkg.name} [ADICIONAL]` : pkg.name,
+          Tipo: pkg.isAdditional ? 'Aulas Adicionais' : 'Regular',
           Meta_Horas: `${pkg.targetHours}h`,
           Alocado_Horas: `${st?.allocatedHours || 0}h`,
           Professor: pkg.teacherName.trim() || 'VAGA ABERTA',
@@ -1517,10 +1572,14 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       Vinculo: (Array.from(t.bondTypes) as TeacherBondType[]).map(b => BOND_LABELS[b]?.label || b).join(' / '),
       Disciplinas: (Array.from(t.disciplines) as string[]).join(', '),
       Meta_Pacotes_h: t.targetHoursTotal,
+      Regulares_Alocado_h: t.regularAllocatedHours,
+      Adicionais_Alocado_h: t.additionalAllocatedHours,
       Matutino_h: t.matutinoHours,
       Vespertino_h: t.vespertinoHours,
       Total_Alocado_h: t.allocatedHoursTotal,
-      Turmas: t.classrooms.map(c => `${c.classroom.label} (${c.disciplineName})`).join(' | ')
+      Turmas: t.classrooms
+        .map(c => `${c.classroom.label} (${c.disciplineName}${c.isAdditional ? ' - ADICIONAL' : ''})`)
+        .join(' | ')
     }));
     const wsProf = XLSX.utils.json_to_sheet(profRows);
     XLSX.utils.book_append_sheet(wb, wsProf, 'Resumo por Professor');
@@ -1603,10 +1662,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             {isEraserActive
               ? 'Modo Borracha ativo: clique nas células para limpar'
               : activeBrushPkg
-                ? isMultiDisciplineBrush && activeBrushPkg.teacherName.trim()
-                  ? `Modo Multidisciplinar: clique em qualquer turma de qualquer disciplina para atribuir a ${activeBrushPkg.teacherName}`
-                  : `Modo Pincel: clique nas turmas de ${disciplineMap.get(activeBrushPkg.disciplineId)?.name} para atribuir a ${activeBrushPkg.teacherName || activeBrushPkg.name}`
-                : 'Clique em qualquer célula para atribuir um pacote ou professor (inclusive de outra disciplina)'}
+                ? (isAdditionalBrushMode || activeBrushPkg.isAdditional) && activeBrushPkg.teacherName.trim()
+                  ? `Modo Aulas Adicionais: clique nas turmas para atribuir AULAS ADICIONAIS a ${activeBrushPkg.teacherName}`
+                  : isMultiDisciplineBrush && activeBrushPkg.teacherName.trim()
+                    ? `Modo Multidisciplinar: clique em qualquer turma de qualquer disciplina para atribuir a ${activeBrushPkg.teacherName}`
+                    : `Modo Pincel: clique nas turmas de ${disciplineMap.get(activeBrushPkg.disciplineId)?.name} para atribuir a ${activeBrushPkg.teacherName || activeBrushPkg.name}`
+                : 'Clique em qualquer célula para atribuir aulas regulares ou adicionais'}
           </span>
         </div>
 
@@ -1685,9 +1746,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 <span className="truncate max-w-[82px] uppercase">
                                   {shortTeacherLabel(pkg.teacherName)}
                                 </span>
-                                <span className="text-[8px] font-bold opacity-75">
-                                  {pkg.name}
-                                </span>
+                                {pkg.isAdditional ? (
+                                  <span className="px-1 py-0 rounded bg-orange-600 text-white text-[7.5px] font-black uppercase tracking-tight">
+                                    + ADICIONAL
+                                  </span>
+                                ) : (
+                                  <span className="text-[8px] font-bold opacity-75">
+                                    {pkg.name}
+                                  </span>
+                                )}
                               </>
                             ) : (
                               <span className="text-[9px] font-bold">+ {disc.weeklyHours}h</span>
@@ -1899,6 +1966,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               style={{ backgroundColor: cm.printBg, '--cell-bg': cm.printBg } as React.CSSProperties}
                             >
                               {ds.discipline.name} — {pkg.name}
+                              {pkg.isAdditional ? ' [ADICIONAL]' : ''}
                             </td>
                             <td className="border border-slate-300 px-1.5 py-1 text-center font-black">
                               {pkg.targetHours}h
@@ -2313,6 +2381,23 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setIsAdditionalBrushMode(v => !v);
+                      setIsEraserActive(false);
+                      setActiveCellPicker(null);
+                    }}
+                    title="Quando ativado, as células clicadas com o pincel são atribuídas como Aulas Adicionais para o professor selecionado"
+                    className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all ${
+                      isAdditionalBrushMode
+                        ? 'bg-orange-600 text-white border-orange-700 shadow-xs'
+                        : 'bg-orange-50/80 hover:bg-orange-100 text-orange-800 border-orange-200'
+                    }`}
+                  >
+                    <Plus size={13} /> {isAdditionalBrushMode ? 'Aulas Adicionais: ATIVO' : 'Pintar Adicional'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       setIsEraserActive(v => !v);
                       setBrushPackageId(null);
                       setActiveCellPicker(null);
@@ -2326,12 +2411,13 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                     <Eraser size={13} /> Borracha
                   </button>
 
-                  {(brushPackageId || isEraserActive) && (
+                  {(brushPackageId || isEraserActive || isAdditionalBrushMode) && (
                     <button
                       type="button"
                       onClick={() => {
                         setBrushPackageId(null);
                         setIsEraserActive(false);
+                        setIsAdditionalBrushMode(false);
                       }}
                       className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[10px] font-black uppercase"
                     >
@@ -2377,6 +2463,11 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                           {pkg.teacherName.trim() || `${pkg.name} (Vaga)`}
                         </span>
                         <span className="text-[10px] text-slate-400">{disc?.name}</span>
+                        {pkg.isAdditional && (
+                          <span className="px-1.5 py-0.5 rounded bg-orange-600 text-white text-[8px] font-black uppercase">
+                            ADICIONAL
+                          </span>
+                        )}
                         <span
                           className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
                             isOver
@@ -2456,13 +2547,23 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleAddPackage(ds.discipline.id)}
-                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
-                    >
-                      <Plus size={13} /> Novo Pacote
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleAddPackage(ds.discipline.id, true)}
+                        className="px-3 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
+                        title="Criar pacote de Aulas Adicionais para um professor nesta disciplina"
+                      >
+                        <Plus size={13} /> Aulas Adicionais
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddPackage(ds.discipline.id, false)}
+                        className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
+                      >
+                        <Plus size={13} /> Novo Pacote
+                      </button>
+                    </div>
                   </div>
 
                   {/* Lista de Pacotes da Disciplina */}
@@ -2475,7 +2576,14 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       const isOver = alloc > pkg.targetHours;
 
                       return (
-                        <div key={pkg.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/40 transition-colors">
+                        <div
+                          key={pkg.id}
+                          className={`p-4 sm:p-5 space-y-3 transition-colors ${
+                            pkg.isAdditional
+                              ? 'bg-orange-50/35 hover:bg-orange-50/60'
+                              : 'hover:bg-slate-50/40'
+                          }`}
+                        >
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
                             {/* Cor + Nome do Pacote */}
                             <div className="lg:col-span-3 flex items-center gap-2.5">
@@ -2497,6 +2605,29 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 onChange={e => handleUpdatePackage(pkg.id, { name: e.target.value })}
                                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-black text-slate-900 outline-none focus:bg-white focus:border-indigo-400"
                               />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdatePackage(pkg.id, {
+                                    isAdditional: !pkg.isAdditional,
+                                    name: !pkg.isAdditional
+                                      ? pkg.name.startsWith('Pacote')
+                                        ? 'Aulas Adicionais'
+                                        : pkg.name
+                                      : pkg.name === 'Aulas Adicionais'
+                                        ? 'Pacote Regular'
+                                        : pkg.name
+                                  })
+                                }
+                                title="Alternar entre Aulas Regulares e Aulas Adicionais"
+                                className={`px-2 py-1.5 rounded-xl text-[9px] font-black uppercase border shrink-0 transition-all ${
+                                  pkg.isAdditional
+                                    ? 'bg-orange-600 text-white border-orange-700'
+                                    : 'bg-slate-100 hover:bg-orange-50 text-slate-500 hover:text-orange-700 border-slate-200'
+                                }`}
+                              >
+                                {pkg.isAdditional ? 'Adicional' : 'Regular'}
+                              </button>
                             </div>
 
                             {/* Meta (h) + Alocado (h) */}
@@ -2809,7 +2940,10 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   );
                 })
                 .map(t => {
-                  const exceedsLimit = t.allocatedHoursTotal > 32 || t.targetHoursTotal > 32;
+                  const hasAdditional = t.additionalTargetHours > 0 || t.additionalAllocatedHours > 0;
+                  const exceedsLimit = hasAdditional
+                    ? t.allocatedHoursTotal > 40 || t.targetHoursTotal > 40
+                    : t.allocatedHoursTotal > 32 || t.targetHoursTotal > 32;
                   const exactMatch = t.allocatedHoursTotal === t.targetHoursTotal;
                   return (
                     <div
@@ -2835,6 +2969,11 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 {t.disciplines.size} Disciplinas
                               </span>
                             )}
+                            {hasAdditional && (
+                              <span className="px-2 py-0.5 rounded-md border text-[9px] font-black uppercase bg-orange-50 text-orange-800 border-orange-200">
+                                +{t.additionalAllocatedHours || t.additionalTargetHours}h Adicionais
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs font-bold text-indigo-600 mt-0.5">
                             {(Array.from(t.disciplines) as string[]).join(' • ')}
@@ -2846,6 +2985,11 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                             {t.allocatedHoursTotal}h{' '}
                             <span className="text-xs font-bold text-slate-400">/ {t.targetHoursTotal}h</span>
                           </div>
+                          {hasAdditional && (
+                            <div className="text-[10px] font-bold text-orange-700">
+                              {t.regularAllocatedHours}h Reg. + {t.additionalAllocatedHours}h Adic.
+                            </div>
+                          )}
                           <span
                             className={`text-[9px] font-black uppercase px-2 py-0.5 rounded ${
                               exceedsLimit
@@ -2856,7 +3000,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                             }`}
                           >
                             {exceedsLimit
-                              ? 'Atenção: >32h'
+                              ? hasAdditional
+                                ? 'Atenção: >40h'
+                                : 'Atenção: >32h'
                               : exactMatch
                                 ? 'Carga Fechada'
                                 : 'Em Alocação'}
@@ -2883,11 +3029,20 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                           return (
                             <div
                               key={pkgItem.id}
-                              className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 border border-slate-100 rounded-xl text-[11px]"
+                              className={`flex items-center justify-between gap-2 px-3 py-1.5 border rounded-xl text-[11px] ${
+                                pkgItem.isAdditional
+                                  ? 'bg-orange-50/70 border-orange-200'
+                                  : 'bg-slate-50 border-slate-100'
+                              }`}
                             >
-                              <span className="font-black text-slate-800 truncate">
+                              <span className="font-black text-slate-800 truncate flex items-center gap-1.5">
                                 {discObj?.name || 'Disciplina'}{' '}
                                 <span className="font-semibold text-slate-400">({pkgItem.name})</span>
+                                {pkgItem.isAdditional && (
+                                  <span className="px-1.5 py-0.2 rounded bg-orange-600 text-white text-[8px] font-black uppercase">
+                                    ADICIONAL
+                                  </span>
+                                )}
                               </span>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="font-black text-indigo-700">
@@ -2898,6 +3053,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                   onClick={() => {
                                     setMatrixDisciplineFilter(pkgItem.disciplineId);
                                     setBrushPackageId(pkgItem.id);
+                                    setIsAdditionalBrushMode(!!pkgItem.isAdditional);
                                     setIsEraserActive(false);
                                     setSubTab('matriz');
                                   }}
@@ -2917,10 +3073,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                           t.classrooms.map((item, idx) => (
                             <span
                               key={idx}
-                              className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded-lg text-[10px] font-bold"
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                                item.isAdditional
+                                  ? 'bg-orange-100 text-orange-900 border border-orange-200'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
                             >
                               {item.classroom.label} ({item.classroom.shift.slice(0, 3)})
                               {t.disciplines.size > 1 ? ` • ${item.disciplineName}` : ''} • {item.hours}h
+                              {item.isAdditional ? ' +ADIC' : ''}
                             </span>
                           ))
                         ) : (
@@ -2930,35 +3091,60 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                         )}
                       </div>
 
-                      {/* Atalho direto para atribuir este professor em mais uma disciplina */}
-                      {(() => {
-                        const availableDiscs = plan.disciplines.filter(d => !t.disciplineIds.has(d.id));
-                        if (availableDiscs.length === 0) return null;
-                        return (
-                          <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
-                            <span className="text-[9px] font-black uppercase tracking-wider text-indigo-600 shrink-0">
-                              + Nova Disciplina:
-                            </span>
-                            <select
-                              defaultValue=""
-                              onChange={e => {
-                                const discId = e.target.value;
-                                if (!discId) return;
-                                handleAddDisciplineToTeacher(t, discId);
-                                e.target.value = '';
-                              }}
-                              className="flex-1 px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-[10px] font-black uppercase text-indigo-900 outline-none focus:bg-white"
-                            >
-                              <option value="">Selecionar 2ª disciplina para {t.displayName}...</option>
-                              {availableDiscs.map(d => (
-                                <option key={d.id} value={d.id}>
-                                  + {d.name} ({d.weeklyHours}h/turma)
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        );
-                      })()}
+                      {/* Atalhos diretos para Aulas Adicionais e Nova Disciplina */}
+                      <div className="pt-2 border-t border-slate-100 space-y-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[9px] font-black uppercase tracking-wider text-orange-700 shrink-0">
+                            + Aulas Adicionais:
+                          </span>
+                          <select
+                            defaultValue=""
+                            onChange={e => {
+                              const discId = e.target.value;
+                              if (!discId) return;
+                              handleAddDisciplineToTeacher(t, discId, true);
+                              e.target.value = '';
+                            }}
+                            className="flex-1 px-2.5 py-1.5 bg-orange-50/70 border border-orange-200 rounded-xl text-[10px] font-black uppercase text-orange-950 outline-none focus:bg-white"
+                          >
+                            <option value="">Atribuir aulas adicionais p/ {t.displayName}...</option>
+                            {plan.disciplines.map(d => (
+                              <option key={d.id} value={d.id}>
+                                + Adicionais de {d.name} ({d.weeklyHours}h/turma)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {(() => {
+                          const availableDiscs = plan.disciplines.filter(d => !t.disciplineIds.has(d.id));
+                          if (availableDiscs.length === 0) return null;
+                          return (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-indigo-600 shrink-0">
+                                + Nova Disciplina:
+                              </span>
+                              <select
+                                defaultValue=""
+                                onChange={e => {
+                                  const discId = e.target.value;
+                                  if (!discId) return;
+                                  handleAddDisciplineToTeacher(t, discId, false);
+                                  e.target.value = '';
+                                }}
+                                className="flex-1 px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-[10px] font-black uppercase text-indigo-900 outline-none focus:bg-white"
+                              >
+                                <option value="">Selecionar 2ª disciplina regular p/ {t.displayName}...</option>
+                                {availableDiscs.map(d => (
+                                  <option key={d.id} value={d.id}>
+                                    + {d.name} ({d.weeklyHours}h/turma)
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })()}
+                      </div>
                     </div>
                   );
                 })}
@@ -4029,7 +4215,33 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                 </button>
               </div>
 
-              <div className="p-3 border-b border-slate-100 bg-slate-50">
+              <div className="p-3 border-b border-slate-100 bg-slate-50 space-y-2">
+                {/* Alternador Regular vs Aulas Adicionais */}
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setCellPickerAssignAsAdditional(false)}
+                    className={`py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                      !cellPickerAssignAsAdditional
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Aulas Regulares
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCellPickerAssignAsAdditional(true)}
+                    className={`py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                      cellPickerAssignAsAdditional
+                        ? 'bg-orange-600 text-white shadow-xs'
+                        : 'text-orange-800 hover:bg-orange-100/70'
+                    }`}
+                  >
+                    + Aulas Adicionais
+                  </button>
+                </div>
+
                 <div className="relative">
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
@@ -4047,7 +4259,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                 {/* 1. Pacotes da disciplina atual */}
                 <div className="space-y-1">
                   <span className="px-2 text-[9px] font-black uppercase tracking-wider text-slate-400 block">
-                    Pacotes de {pickerDisc.name}
+                    {cellPickerAssignAsAdditional
+                      ? `Atribuir como AULA ADICIONAL em ${pickerDisc.name}`
+                      : `Pacotes de ${pickerDisc.name}`}
                   </span>
                   {filteredDiscPkgs.length === 0 ? (
                     <p className="px-2 text-[11px] text-slate-400 italic">Nenhum pacote correspondente.</p>
@@ -4061,13 +4275,19 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                           key={optPkg.id}
                           type="button"
                           onClick={() => {
-                            setCellAllocation(pickerDisc.id, pickerCls.id, optPkg.id);
+                            if (cellPickerAssignAsAdditional && !optPkg.isAdditional && optPkg.teacherName.trim()) {
+                              assignTeacherToDisciplineCell(optPkg, pickerDisc.id, pickerCls.id, false, true);
+                            } else {
+                              setCellAllocation(pickerDisc.id, pickerCls.id, optPkg.id);
+                            }
                             setActiveCellPicker(null);
                           }}
                           className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 border transition-all ${
-                            isSelected
-                              ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
-                              : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-800'
+                            cellPickerAssignAsAdditional
+                              ? 'bg-orange-50/50 border-orange-200 hover:bg-orange-100/70 text-slate-900'
+                              : isSelected
+                                ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                                : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-800'
                           }`}
                         >
                           <span className="flex items-center gap-2 truncate">
@@ -4078,10 +4298,18 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                             <span className="truncate uppercase">
                               {optPkg.teacherName.trim() || `${optPkg.name} (Vaga)`}
                             </span>
-                            <span className="text-[10px] font-semibold text-slate-400">({optPkg.name})</span>
+                            {optPkg.isAdditional ? (
+                              <span className="px-1.5 py-0.2 rounded bg-orange-600 text-white text-[8px] font-black uppercase">
+                                ADICIONAL
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-slate-400">({optPkg.name})</span>
+                            )}
                           </span>
                           <span className="text-[10px] font-black text-slate-500 shrink-0">
-                            {st?.allocatedHours || 0}/{optPkg.targetHours}h
+                            {cellPickerAssignAsAdditional && !optPkg.isAdditional
+                              ? '+ Adicional'
+                              : `${st?.allocatedHours || 0}/${optPkg.targetHours}h`}
                           </span>
                         </button>
                       );
@@ -4093,7 +4321,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                 {otherDiscTeachers.length > 0 && (
                   <div className="space-y-1 pt-2 border-t border-slate-100">
                     <span className="px-2 text-[9px] font-black uppercase tracking-wider text-indigo-600 block">
-                      Professores de Outras Disciplinas (Atribuição Multidisciplinar)
+                      Professores de Outras Disciplinas ({cellPickerAssignAsAdditional ? 'Como Aula Adicional' : 'Multidisciplinar'})
                     </span>
                     {otherDiscTeachers.map(t => {
                       const cm = getPackageColorMeta(t.color);
@@ -4117,11 +4345,17 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                     : 'EFETIVO'
                               },
                               pickerDisc.id,
-                              pickerCls.id
+                              pickerCls.id,
+                              false,
+                              cellPickerAssignAsAdditional
                             );
                             setActiveCellPicker(null);
                           }}
-                          className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 bg-indigo-50/40 hover:bg-indigo-100/70 border border-indigo-100 text-slate-800 transition-all"
+                          className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 border text-slate-800 transition-all ${
+                            cellPickerAssignAsAdditional
+                              ? 'bg-orange-50/40 hover:bg-orange-100/70 border-orange-200'
+                              : 'bg-indigo-50/40 hover:bg-indigo-100/70 border-indigo-100'
+                          }`}
                         >
                           <span className="flex items-center gap-2 min-w-0">
                             <span
@@ -4135,8 +4369,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               </span>
                             </span>
                           </span>
-                          <span className="text-[10px] font-black text-indigo-700 shrink-0">
-                            + Atribuir ({t.allocatedHoursTotal}h)
+                          <span
+                            className={`text-[10px] font-black shrink-0 ${
+                              cellPickerAssignAsAdditional ? 'text-orange-700' : 'text-indigo-700'
+                            }`}
+                          >
+                            {cellPickerAssignAsAdditional ? '+ Adicional' : `+ Atribuir (${t.allocatedHoursTotal}h)`}
                           </span>
                         </button>
                       );
@@ -4163,7 +4401,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 bondType: 'EFETIVO'
                               },
                               pickerDisc.id,
-                              pickerCls.id
+                              pickerCls.id,
+                              false,
+                              cellPickerAssignAsAdditional
                             );
                             setActiveCellPicker(null);
                           }}
