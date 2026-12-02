@@ -25,7 +25,8 @@ import {
   Sparkles,
   Table,
   LayoutGrid,
-  Minus
+  Minus,
+  FileText
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabaseClient';
@@ -39,9 +40,11 @@ import {
   StaffRoleCategory,
   StaffRoleQuota,
   StaffRoleSlot,
+  AssignmentAtaConfig,
   STAFF_ROLE_CATEGORIES,
   getStaffRoleCategoryMeta,
   createDefaultStaffRoles,
+  createDefaultAtaConfig,
   resizeRoleSlots,
   buildEmptySlots,
   PACKAGE_COLOR_PALETTE,
@@ -49,6 +52,10 @@ import {
   makeAllocationKey,
   createDefaultAssignmentPlan
 } from '../constants/atribuicao2027Seed';
+import AssignmentAtaPanel, {
+  AssignmentAtaDocument,
+  buildAssignmentAtaContent
+} from './AssignmentAtaPanel';
 
 interface SecretariatClassAssignmentProps {
   user?: any;
@@ -57,6 +64,8 @@ interface SecretariatClassAssignmentProps {
 interface StaffOption {
   id: string;
   name: string;
+  cpf: string;
+  registration: string;
   jobFunction: string;
   serverType: string;
   shift: string;
@@ -90,7 +99,7 @@ const BOND_LABELS: Record<TeacherBondType, { label: string; color: string }> = {
 
 const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({ user }) => {
   const [activeYear, setActiveYear] = useState<number>(2027);
-  const [subTab, setSubTab] = useState<'matriz' | 'pacotes' | 'professores' | 'cargos' | 'estrutura'>('matriz');
+  const [subTab, setSubTab] = useState<'matriz' | 'pacotes' | 'professores' | 'cargos' | 'ata' | 'estrutura'>('matriz');
   const [plan, setPlan] = useState<ClassAssignmentPlan>(() => createDefaultAssignmentPlan(2027));
   const [loading, setLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -112,7 +121,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Pré-visualização A4
   const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
-  const [printScope, setPrintScope] = useState<'tudo' | 'aulas' | 'cargos'>('tudo');
+  const [printScope, setPrintScope] = useState<'tudo' | 'aulas' | 'cargos' | 'ata'>('tudo');
 
   // Estados da sub-aba Quadro de Cargos (SEDUC-MT)
   const [roleCategoryFilter, setRoleCategoryFilter] = useState<'ALL' | StaffRoleCategory>('ALL');
@@ -139,7 +148,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       try {
         const { data } = await supabase
           .from('staff')
-          .select('id, name, job_function, server_type, shift, status, role')
+          .select('id, name, cpf, registration, code, job_function, server_type, shift, status, role')
           .order('name');
 
         if (data && data.length > 0) {
@@ -148,6 +157,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             .map((s: any) => ({
               id: s.id,
               name: String(s.name).trim(),
+              cpf: String(s.cpf || '').trim(),
+              registration: String(s.registration || s.code || '').trim(),
               jobFunction: String(s.job_function || s.role || '').trim(),
               serverType: String(s.server_type || '').trim(),
               shift: String(s.shift || '').trim()
@@ -222,11 +233,17 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         loaded = createDefaultAssignmentPlan(activeYear);
       }
 
-      // Garante retrocompatibilidade com planos salvos antes da aba Quadro de Cargos
+      // Garante retrocompatibilidade com planos salvos antes da aba Quadro de Cargos e Ata
       if (!loaded.staffRoles || !Array.isArray(loaded.staffRoles) || loaded.staffRoles.length === 0) {
         loaded = {
           ...loaded,
           staffRoles: createDefaultStaffRoles()
+        };
+      }
+      if (!loaded.ataConfig) {
+        loaded = {
+          ...loaded,
+          ataConfig: createDefaultAtaConfig(activeYear)
         };
       }
 
@@ -809,6 +826,38 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       staffRoles: updatedRoles
     }));
     alert(`${filledCount} vaga(s) preenchida(s) automaticamente a partir do cadastro de Servidores/RH! Revise e clique em "Salvar na Nuvem" para confirmar.`);
+  };
+
+  // =========================================================================
+  // ATA AUTOMÁTICA DE ATRIBUIÇÃO (PAS SEDUC-MT)
+  // =========================================================================
+  const ataEntryCount = useMemo(() => {
+    return buildAssignmentAtaContent({
+      plan,
+      activeYear,
+      staffRoles,
+      packageStats,
+      disciplineMap,
+      staffOptions
+    }).totalEntriesCount;
+  }, [plan, activeYear, staffRoles, packageStats, disciplineMap, staffOptions]);
+
+  const handleUpdateAtaConfig = (patch: Partial<AssignmentAtaConfig>) => {
+    mutatePlan(prev => ({
+      ...prev,
+      ataConfig: {
+        ...createDefaultAtaConfig(activeYear),
+        ...(prev.ataConfig || {}),
+        ...patch
+      }
+    }));
+  };
+
+  const handlePrintAta = () => {
+    setPrintScope('ata');
+    setTimeout(() => {
+      window.print();
+    }, 180);
   };
 
   // =========================================================================
@@ -1910,7 +1959,14 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => {
+                  if (subTab === 'ata') {
+                    handlePrintAta();
+                  } else {
+                    if (printScope === 'ata') setPrintScope('tudo');
+                    setTimeout(() => window.print(), 120);
+                  }
+                }}
                 className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
               >
                 <Printer size={14} /> Imprimir A4
@@ -2011,6 +2067,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               ['pacotes', `Pacotes & Residuais (${plan.packages.length})`, Layers],
               ['professores', `Visão por Professor (${schoolSummary.uniqueTeachersCount})`, Users],
               ['cargos', `Quadro de Cargos (${staffRolesSummary.totalQuota})`, Briefcase],
+              ['ata', `Ata de Atribuição (${ataEntryCount})`, FileText],
               ['estrutura', 'Turmas & Disciplinas', Settings2]
             ] as const).map(([key, label, Icon]) => (
               <button
@@ -2285,7 +2342,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               </span>
                             </div>
 
-                            {/* Professor(a) (input com datalist integrado ao RH staff) */}
+                            {/* Professor(a) + Pontuação (integrado ao RH staff e à Ata PAS) */}
                             <div className="lg:col-span-4 flex items-center gap-1.5">
                               <input
                                 type="text"
@@ -2307,11 +2364,19 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                   });
                                 }}
                                 placeholder="Professor(a) (deixe vazio p/ Vaga Aberta)..."
-                                className={`w-full px-3 py-2 border rounded-xl text-xs font-bold outline-none transition-all ${
+                                className={`flex-1 min-w-0 px-3 py-2 border rounded-xl text-xs font-bold outline-none transition-all ${
                                   pkg.teacherName.trim()
                                     ? 'bg-white border-slate-200 text-slate-900 focus:border-indigo-400'
                                     : 'bg-rose-50/50 border-rose-200 text-rose-800 placeholder:text-rose-400'
                                 }`}
+                              />
+                              <input
+                                type="text"
+                                value={pkg.points || ''}
+                                onChange={e => handleUpdatePackage(pkg.id, { points: e.target.value })}
+                                placeholder="Pts"
+                                title="Pontuação no Processo de Atribuição (preenche automaticamente na Ata)"
+                                className="w-16 px-2 py-2 bg-amber-50/70 border border-amber-200 rounded-xl text-center text-xs font-black text-slate-900 outline-none focus:bg-white focus:border-amber-400 shrink-0"
                               />
                               <datalist id={`staff-list-${pkg.id}`}>
                                 {staffOptions.map(stOpt => (
@@ -3020,7 +3085,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                       key={slot.id}
                                       className="p-2.5 bg-slate-50/90 border border-slate-200/80 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
                                     >
-                                      <div className="sm:col-span-6">
+                                      <div className="sm:col-span-5">
                                         <div className="flex items-center gap-1.5 mb-0.5">
                                           <span className="text-[9px] font-black uppercase text-slate-400">
                                             Vaga {sIdx + 1}
@@ -3043,6 +3108,22 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                         />
                                       </div>
 
+                                      <div className="sm:col-span-2">
+                                        <span className="text-[9px] font-black uppercase text-amber-700 block mb-0.5">
+                                          Pontos
+                                        </span>
+                                        <input
+                                          type="text"
+                                          placeholder="Ex: 42"
+                                          value={slot.points || ''}
+                                          onChange={e =>
+                                            handleUpdateRoleSlot(role.id, slot.id, { points: e.target.value })
+                                          }
+                                          title="Pontuação no PAS (preenche automaticamente na Ata)"
+                                          className="w-full px-2 py-1.5 bg-amber-50/70 border border-amber-200 rounded-lg text-center text-xs font-black text-slate-900 outline-none focus:bg-white focus:border-amber-400"
+                                        />
+                                      </div>
+
                                       <div className="sm:col-span-3">
                                         <span className="text-[9px] font-black uppercase text-slate-400 block mb-0.5">
                                           Turno
@@ -3062,7 +3143,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                         </select>
                                       </div>
 
-                                      <div className="sm:col-span-3">
+                                      <div className="sm:col-span-2">
                                         <span className="text-[9px] font-black uppercase text-slate-400 block mb-0.5">
                                           Vínculo
                                         </span>
@@ -3073,7 +3154,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                               bondType: e.target.value as TeacherBondType
                                             })
                                           }
-                                          className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-black uppercase text-slate-700 outline-none"
+                                          className="w-full px-1.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-black uppercase text-slate-700 outline-none"
                                         >
                                           <option value="EFETIVO">Efetivo</option>
                                           <option value="CONTRATO">Contrato</option>
@@ -3251,7 +3332,26 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         )}
 
         {/* ================================================================= */}
-        {/* SUB-ABA 5: ESTRUTURA (TURMAS, DISCIPLINAS & RESET)                */}
+        {/* SUB-ABA 5: ATA AUTOMÁTICA DE ATRIBUIÇÃO (MODELO PAS SEDUC-MT)     */}
+        {/* ================================================================= */}
+        {subTab === 'ata' && (
+          <AssignmentAtaPanel
+            plan={plan}
+            activeYear={activeYear}
+            staffRoles={staffRoles}
+            packageStats={packageStats}
+            disciplineMap={disciplineMap}
+            staffOptions={staffOptions}
+            user={user}
+            onUpdateAtaConfig={handleUpdateAtaConfig}
+            onUpdateRoleSlot={handleUpdateRoleSlot}
+            onUpdatePackage={handleUpdatePackage}
+            onPrintAta={handlePrintAta}
+          />
+        )}
+
+        {/* ================================================================= */}
+        {/* SUB-ABA 6: ESTRUTURA (TURMAS, DISCIPLINAS & RESET)                */}
         {/* ================================================================= */}
         {subTab === 'estrutura' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -3433,7 +3533,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   {([
                     ['tudo', 'Tudo'],
                     ['aulas', 'Só Aulas'],
-                    ['cargos', 'Só Cargos']
+                    ['cargos', 'Só Cargos'],
+                    ['ata', 'Ata PAS']
                   ] as const).map(([key, label]) => (
                     <button
                       key={key}
@@ -3466,7 +3567,18 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
             <div className="p-6 sm:p-8 bg-slate-100 max-h-[82vh] overflow-y-auto custom-scrollbar">
               <div className="bg-white shadow-lg border border-slate-200 p-6 sm:p-8 mx-auto max-w-[210mm]">
-                {renderOfficialPrintDocument()}
+                {printScope === 'ata' ? (
+                  <AssignmentAtaDocument
+                    plan={plan}
+                    activeYear={activeYear}
+                    staffRoles={staffRoles}
+                    packageStats={packageStats}
+                    disciplineMap={disciplineMap}
+                    staffOptions={staffOptions}
+                  />
+                ) : (
+                  renderOfficialPrintDocument()
+                )}
               </div>
             </div>
           </div>
@@ -3476,13 +3588,43 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       {/* ================================================================= */}
       {/* ÁREA EXCLUSIVA DE IMPRESSÃO A4                                    */}
       {/* ================================================================= */}
-      <div className="hidden print:block">{renderOfficialPrintDocument()}</div>
+      <div className="hidden print:block">
+        {printScope === 'ata' ? (
+          <AssignmentAtaDocument
+            plan={plan}
+            activeYear={activeYear}
+            staffRoles={staffRoles}
+            packageStats={packageStats}
+            disciplineMap={disciplineMap}
+            staffOptions={staffOptions}
+          />
+        ) : (
+          renderOfficialPrintDocument()
+        )}
+      </div>
 
       <style>{`
         @media print {
           @page {
             size: A4 portrait;
             margin: 8mm 10mm;
+          }
+          .atribuicao-ata-print-root {
+            color: #000000 !important;
+            background: #ffffff !important;
+            padding-bottom: 22mm !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .atribuicao-ata-print-root .ata-print-footer {
+            position: fixed !important;
+            bottom: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            width: 100% !important;
+            background: #ffffff !important;
+            padding-top: 6px !important;
+            border-top: 1px solid rgba(0, 0, 0, 0.4) !important;
           }
           .atribuicao-print-root {
             color: #0f172a !important;

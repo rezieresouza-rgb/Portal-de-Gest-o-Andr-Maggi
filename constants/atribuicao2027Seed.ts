@@ -24,6 +24,7 @@ export interface AssignmentPackage {
   staffId?: string;
   bondType: TeacherBondType;
   color: string;       // hex color key from PACKAGE_COLOR_PALETTE
+  points?: string;     // pontuação do servidor no processo de atribuição (PAS)
   notes?: string;
 }
 
@@ -95,6 +96,7 @@ export interface StaffRoleSlot {
   staffId?: string;
   bondType: TeacherBondType;
   shift: AssignmentShift | 'INTEGRAL';
+  points?: string; // pontuação no processo de atribuição (PAS)
   notes?: string;
 }
 
@@ -188,6 +190,53 @@ export const createDefaultStaffRoles = (): StaffRoleQuota[] => {
   });
 };
 
+export type AtaScopeMode = 'CARGOS' | 'AULAS' | 'COMPLETA';
+
+export interface AssignmentAtaConfig {
+  ataNumber: string;                // ex: '001/2026/PAS 2027'
+  title: string;                    // ex: 'PROCESSO DE ATRIBUIÇÃO DE AULAS – ANO LETIVO DE 2027'
+  meetingDate: string;              // YYYY-MM-DD
+  meetingTime: string;              // HH:MM
+  schoolAddress: string;            // endereço completo na cláusula inicial
+  normativeRef: string;             // Portaria e Instrução Normativa SEDUC-MT
+  scopeMode: AtaScopeMode;          // 'CARGOS' | 'AULAS' | 'COMPLETA'
+  selectedRoleFilter: string;       // 'ALL' | 'CAT:READEQUADOS' | ... | role.id
+  selectedDisciplineFilter: string; // 'ALL' | discipline.id
+  audienceClause: string;           // ex: 'que estão atribuídos em cargos de Readequação no ano de 2026,'
+  introStartClause: string;         // opcional customização da frase "A atribuição iniciou..."
+  extraNotes: string;               // observações/deliberações extras antes do encerramento
+  secretaryName: string;            // ex: 'Jaime de Souza Costa'
+  secretaryRole: string;            // ex: 'secretário escolar'
+  signatureLinesCount: number;      // número de linhas em branco para assinaturas (padrão 6)
+  includeNamedSignatures: boolean;  // se inclui nomes abaixo das linhas de assinatura
+  sortByPoints: boolean;            // ordena servidores por maior pontuação
+  showPointsPlaceholder: boolean;   // exibe "com ____ pontos" quando sem pontuação informada
+}
+
+export const createDefaultAtaConfig = (year: number = 2027): AssignmentAtaConfig => {
+  const prevYear = year - 1;
+  return {
+    ataNumber: `001/${prevYear}/PAS ${year}`,
+    title: `PROCESSO DE ATRIBUIÇÃO DE AULAS – ANO LETIVO DE ${year}`,
+    meetingDate: new Date().toLocaleDateString('sv-SE'),
+    meetingTime: '08:00',
+    schoolAddress: 'Rua Borba Gato, número 80, Bairro da Torre, município de Colíder',
+    normativeRef: `PORTARIA Nº 878/${prevYear}/GS/SEDUC/MT e INSTRUÇÃO NORMATIVA nº 008/${prevYear}/GS/SEDUC/MT`,
+    scopeMode: 'COMPLETA',
+    selectedRoleFilter: 'ALL',
+    selectedDisciplineFilter: 'ALL',
+    audienceClause: '',
+    introStartClause: '',
+    extraNotes: '',
+    secretaryName: 'Jaime de Souza Costa',
+    secretaryRole: 'secretário escolar',
+    signatureLinesCount: 6,
+    includeNamedSignatures: false,
+    sortByPoints: true,
+    showPointsPlaceholder: false
+  };
+};
+
 export interface ClassAssignmentPlan {
   year: number;
   title: string;
@@ -199,6 +248,8 @@ export interface ClassAssignmentPlan {
   allocations: Record<string, string>;
   /** Quadro de Cargos & Funções (Gestão, Apoio Pedagógico, Cívico-Militar, TAE/AAE e Readequados) */
   staffRoles?: StaffRoleQuota[];
+  /** Configuração e preenchimento em tempo real da Ata de Atribuição (PAS) */
+  ataConfig?: AssignmentAtaConfig;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -316,6 +367,7 @@ export const createDefaultAssignmentPlan = (year: number = 2027): ClassAssignmen
     packages,
     allocations: {},
     staffRoles: createDefaultStaffRoles(),
+    ataConfig: createDefaultAtaConfig(year),
     updatedAt: new Date().toISOString()
   };
 };
