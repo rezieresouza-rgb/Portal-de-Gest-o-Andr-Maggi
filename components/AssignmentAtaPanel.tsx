@@ -1018,6 +1018,54 @@ export interface ArchivedAssignmentAta {
   created_at: string;
 }
 
+const ensureValidAtaUuid = (raw?: string): string => {
+  const s = String(raw || '').trim();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return s;
+  if (!s) return crypto.randomUUID();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    h1 = Math.imul(h1 ^ s.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (s.charCodeAt(i) + i), 0x85ebca6b) >>> 0;
+  }
+  const hex = (n: number) => n.toString(16).padStart(8, '0');
+  const a = hex(h1);
+  const b = hex(h2);
+  const c = hex((h1 ^ (h2 >>> 1)) >>> 0);
+  const d = hex((h2 ^ (h1 >>> 1)) >>> 0);
+  return `${a}-${b.slice(0, 4)}-4${b.slice(5, 8)}-8${c.slice(1, 4)}-${c.slice(4, 8)}${d}`;
+};
+
+const sanitizeAtaRecordForDb = (item: Partial<ArchivedAssignmentAta>): ArchivedAssignmentAta => {
+  const todayIso = new Date().toLocaleDateString('sv-SE');
+  const rawDate = String(item.meeting_date || '').split('T')[0].trim();
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayIso;
+  const safeNum = Number.isFinite(Number(item.number)) && Number(item.number) > 0 ? Math.floor(Number(item.number)) : 1;
+  const parsedYear = Number(item.year) || parseInt(safeDate.slice(0, 4), 10) || new Date().getFullYear();
+
+  return {
+    id: ensureValidAtaUuid(item.id),
+    number: safeNum,
+    year: parsedYear,
+    formatted_number: String(item.formatted_number || '001/2026/PAS 2027').trim(),
+    module_source: String(item.module_source || 'SECRETARIA').trim(),
+    category: String(item.category || 'GESTAO_ALINHAMENTO').trim(),
+    pauta_assunto: String(item.pauta_assunto || 'PROCESSO DE ATRIBUIÇÃO DE AULAS').trim(),
+    meeting_date: safeDate,
+    meeting_time_start: String(item.meeting_time_start || '08:00').trim(),
+    meeting_time_end: String(item.meeting_time_end || item.meeting_time_start || '08:00').trim(),
+    location: String(item.location || 'Escola Estadual Cívico-Militar André Antônio Maggi').trim(),
+    participants: Array.isArray(item.participants) ? item.participants : [],
+    objectives: String(item.objectives || 'Processo de Atribuição de Cargos/Aulas').trim(),
+    content_deliberations: String(item.content_deliberations || '').trim(),
+    forwarding_actions: String(item.forwarding_actions || '').trim(),
+    signatory_name: String(item.signatory_name || 'Secretaria Escolar').trim(),
+    signatory_role: String(item.signatory_role || 'Secretário Escolar').trim(),
+    signatories: Array.isArray(item.signatories) ? item.signatories : [],
+    created_at: item.created_at || new Date().toISOString()
+  };
+};
+
 const isPasAssignmentAtaRecord = (a: Partial<ArchivedAssignmentAta>): boolean => {
   const num = String(a.formatted_number || '');
   const pauta = String(a.pauta_assunto || '');
@@ -1183,29 +1231,17 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
   const [viewingArchivedAta, setViewingArchivedAta] = useState<ArchivedAssignmentAta | null>(null);
   const [copiedArchivedId, setCopiedArchivedId] = useState<string | null>(null);
   const [deletingArchivedId, setDeletingArchivedId] = useState<string | null>(null);
+  const [cloudSyncedIds, setCloudSyncedIds] = useState<Set<string>>(new Set());
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
 
   const loadArchivedAtas = useCallback(async () => {
     setLoadingArchived(true);
     try {
       const merged = new Map<string, ArchivedAssignmentAta>();
+      const cloudIds = new Set<string>();
+      const allCloudIds = new Set<string>();
 
-      // 1. Leitura local (fallback imediato)
-      try {
-        const localRaw = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
-        if (Array.isArray(localRaw)) {
-          localRaw.forEach((item: any) => {
-            if (item?.id && isPasAssignmentAtaRecord(item)) {
-              merged.set(item.id, {
-                ...item,
-                participants: Array.isArray(item.participants) ? item.participants : [],
-                signatories: Array.isArray(item.signatories) ? item.signatories : []
-              });
-            }
-          });
-        }
-      } catch {}
-
-      // 2. Tabela principal school_atas no Supabase
+      // 1. Tabela principal school_atas no Supabase
       const { data: primaryData, error: primaryErr } = await supabase
         .from('school_atas')
         .select('*')
@@ -1213,7 +1249,10 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
       if (!primaryErr && Array.isArray(primaryData)) {
         primaryData.forEach((d: any) => {
-          if (!d?.id || !isPasAssignmentAtaRecord(d)) return;
+          if (!d?.id) return;
+          allCloudIds.add(d.id);
+          if (!isPasAssignmentAtaRecord(d)) return;
+          cloudIds.add(d.id);
           merged.set(d.id, {
             ...d,
             participants: Array.isArray(d.participants)
@@ -1230,7 +1269,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         });
       }
 
-      // 3. Espelho civic_documents (official_ata e legado official_school_ata)
+      // 2. Espelho civic_documents (official_ata e legado official_school_ata)
       try {
         const { data: mirrorData, error: mirrorErr } = await supabase
           .from('civic_documents')
@@ -1239,8 +1278,10 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
         if (!mirrorErr && Array.isArray(mirrorData)) {
           mirrorData.forEach((d: any) => {
+            if (!d?.id) return;
+            allCloudIds.add(d.id);
             const c = d.content || {};
-            const normalized: ArchivedAssignmentAta = {
+            const normalized = sanitizeAtaRecordForDb({
               id: d.id,
               number: c.number || 1,
               year: c.year || new Date().getFullYear(),
@@ -1260,11 +1301,62 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
               signatory_role: c.signatory_role || '',
               signatories: Array.isArray(c.signatories) ? c.signatories : [],
               created_at: c.created_at || d.date || new Date().toISOString()
-            };
-            if (isPasAssignmentAtaRecord(normalized) && !merged.has(normalized.id)) {
-              merged.set(normalized.id, normalized);
+            });
+            if (isPasAssignmentAtaRecord(normalized)) {
+              cloudIds.add(normalized.id);
+              if (!merged.has(normalized.id)) {
+                merged.set(normalized.id, normalized);
+              }
             }
           });
+        }
+      } catch {}
+
+      // 3. Leitura local + AUTO-RESGATE: se houver atas salvas apenas neste PC (localStorage), sobe para o Supabase!
+      try {
+        const localRaw = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
+        if (Array.isArray(localRaw)) {
+          for (const rawItem of localRaw) {
+            if (!rawItem?.id || String(rawItem.id).startsWith('seed-')) continue;
+            const cleanItem = sanitizeAtaRecordForDb(rawItem);
+
+            // Se ainda não está na nuvem, reenvia automaticamente (resgata atas que ficaram só no computador local)
+            if (!allCloudIds.has(cleanItem.id)) {
+              try {
+                const { error: upPrimaryErr } = await supabase
+                  .from('school_atas')
+                  .upsert([cleanItem], { onConflict: 'id' });
+
+                const { error: upMirrorErr } = await supabase
+                  .from('civic_documents')
+                  .upsert(
+                    [
+                      {
+                        id: cleanItem.id,
+                        template: 'official_ata',
+                        date: cleanItem.created_at,
+                        timestamp: Date.now(),
+                        student_name: cleanItem.formatted_number,
+                        student_class: cleanItem.module_source,
+                        content: cleanItem
+                      }
+                    ],
+                    { onConflict: 'id' }
+                  );
+
+                if (!upPrimaryErr || !upMirrorErr) {
+                  allCloudIds.add(cleanItem.id);
+                  if (isPasAssignmentAtaRecord(cleanItem)) {
+                    cloudIds.add(cleanItem.id);
+                  }
+                }
+              } catch {}
+            }
+
+            if (isPasAssignmentAtaRecord(cleanItem) && !merged.has(cleanItem.id)) {
+              merged.set(cleanItem.id, cleanItem);
+            }
+          }
         }
       } catch {}
 
@@ -1273,6 +1365,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         const dtA = String(a.created_at || a.meeting_date || '');
         return dtB.localeCompare(dtA);
       });
+      setCloudSyncedIds(cloudIds);
       setArchivedAtas(list);
     } catch (err) {
       console.warn('Erro ao carregar atas de atribuição arquivadas:', err);
@@ -1283,6 +1376,18 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
   useEffect(() => {
     loadArchivedAtas();
+
+    // Escuta em tempo real qualquer nova ata arquivada por outro servidor/perfil
+    const channel = supabase
+      .channel('pas_assignment_atas_realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'school_atas' }, () => {
+        loadArchivedAtas();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [loadArchivedAtas]);
 
   const handleCopyArchivedAta = async (item: ArchivedAssignmentAta) => {
@@ -1409,6 +1514,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
     setIsArchiving(true);
     setArchiveSuccess(null);
+    setSyncWarning(null);
     try {
       const ataId = crypto.randomUUID();
       const safeAtaNumber = cfg.ataNumber.trim() || createDefaultAtaConfig(activeYear).ataNumber;
@@ -1429,7 +1535,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         .filter(Boolean)
         .join('\n\n');
 
-      const record = {
+      const record = sanitizeAtaRecordForDb({
         id: ataId,
         number: seqNum,
         year: yearNum,
@@ -1449,16 +1555,19 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         signatory_role: cfg.secretaryRole || 'Secretário Escolar',
         signatories: participants,
         created_at: new Date().toISOString()
-      };
+      });
 
-      const { error: primaryErr } = await supabase.from('school_atas').insert([record]);
+      const { error: primaryErr } = await supabase
+        .from('school_atas')
+        .upsert([record], { onConflict: 'id' });
       if (primaryErr) {
-        console.warn('Aviso ao gravar em school_atas:', primaryErr.message);
+        console.error('Erro ao gravar em school_atas:', primaryErr);
       }
 
-      // Espelho em civic_documents + localStorage (mesmo padrão oficial do OfficialAtasManager)
+      // Espelho em civic_documents (mesmo padrão oficial do OfficialAtasManager)
+      let mirrorErr: any = null;
       try {
-        await supabase.from('civic_documents').upsert(
+        const resMirror = await supabase.from('civic_documents').upsert(
           [
             {
               id: ataId,
@@ -1472,11 +1581,17 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
           ],
           { onConflict: 'id' }
         );
-      } catch {}
+        mirrorErr = resMirror.error;
+      } catch (e) {
+        mirrorErr = e;
+      }
 
       try {
         const existingLocal = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
-        localStorage.setItem('portal_school_atas_v1', JSON.stringify([record, ...existingLocal]));
+        localStorage.setItem(
+          'portal_school_atas_v1',
+          JSON.stringify([record, ...existingLocal.filter((a: any) => a?.id !== record.id)])
+        );
       } catch {}
 
       // Sincroniza também o quadro de atribuição na nuvem para não perder os cargos/aulas preenchidos
@@ -1484,11 +1599,22 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         await onSavePlanToCloud?.();
       } catch {}
 
+      const savedInCloud = !primaryErr || !mirrorErr;
+      if (savedInCloud) {
+        setCloudSyncedIds(prev => new Set(prev).add(record.id));
+        setArchiveSuccess(
+          `ATA Nº ${safeAtaNumber} salva na nuvem (visível para todos os perfis) e no Livro de Atas da Secretaria!`
+        );
+        setTimeout(() => setArchiveSuccess(null), 6000);
+      } else {
+        const errDetail = primaryErr?.message || mirrorErr?.message || 'Falha de conexão com o banco de dados';
+        setSyncWarning(
+          `Atenção: a ATA Nº ${safeAtaNumber} foi salva apenas neste computador porque houve erro ao enviar para a nuvem (${errDetail}). Clique em "Atualizar" no painel abaixo assim que a conexão normalizar para sincronizar com todos os perfis.`
+        );
+      }
+
       setArchivedAtas(prev => [record, ...prev.filter(a => a.id !== record.id)]);
       setShowArchivedPanel(true);
-
-      setArchiveSuccess(`ATA Nº ${safeAtaNumber} registrada no Livro de Atas da Secretaria e exibida abaixo em Atas Arquivadas!`);
-      setTimeout(() => setArchiveSuccess(null), 6000);
     } catch (err: any) {
       console.error('Erro ao arquivar ata:', err);
       alert('Erro ao arquivar a Ata no Livro de Atas: ' + (err?.message || 'Erro desconhecido'));
@@ -1674,6 +1800,19 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         {archiveSuccess && (
           <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
             <CheckCircle2 size={15} className="text-emerald-600" /> {archiveSuccess}
+          </div>
+        )}
+
+        {syncWarning && (
+          <div className="px-4 py-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-800 flex items-center justify-between gap-2">
+            <span>{syncWarning}</span>
+            <button
+              type="button"
+              onClick={() => setSyncWarning(null)}
+              className="text-rose-500 hover:text-rose-800 shrink-0"
+            >
+              <X size={14} />
+            </button>
           </div>
         )}
 
@@ -2275,6 +2414,18 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
                           <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
                             <Users size={10} /> {serverCount} servidor(es)
                           </span>
+                          {cloudSyncedIds.has(item.id) ? (
+                            <span className="text-[9px] font-black uppercase text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                              Nuvem
+                            </span>
+                          ) : (
+                            <span
+                              className="text-[9px] font-black uppercase text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md"
+                              title="Esta ata ainda está apenas neste computador. Clique em Atualizar para enviar à nuvem."
+                            >
+                              Só neste PC (pendente)
+                            </span>
+                          )}
                           {createdLabel && (
                             <span className="text-[10px] font-medium text-slate-400 inline-flex items-center gap-1">
                               <Clock size={10} /> Salva em {createdLabel}

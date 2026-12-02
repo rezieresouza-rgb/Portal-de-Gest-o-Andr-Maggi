@@ -119,7 +119,56 @@ const numberToWordsPtBr = (n: number): string => {
   return n.toString();
 };
 
+const ensureValidAtaUuid = (raw?: string): string => {
+  const s = String(raw || '').trim();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return s;
+  if (!s) return crypto.randomUUID();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    h1 = Math.imul(h1 ^ s.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (s.charCodeAt(i) + i), 0x85ebca6b) >>> 0;
+  }
+  const hex = (n: number) => n.toString(16).padStart(8, '0');
+  const a = hex(h1);
+  const b = hex(h2);
+  const c = hex((h1 ^ (h2 >>> 1)) >>> 0);
+  const d = hex((h2 ^ (h1 >>> 1)) >>> 0);
+  return `${a}-${b.slice(0, 4)}-4${b.slice(5, 8)}-8${c.slice(1, 4)}-${c.slice(4, 8)}${d}`;
+};
+
+const sanitizeSchoolAtaForDb = (item: Partial<SchoolAta>, fallbackModule: SchoolAta['module_source'] = 'SECRETARIA'): SchoolAta => {
+  const todayIso = new Date().toLocaleDateString('sv-SE');
+  const rawDate = String(item.meeting_date || '').split('T')[0].trim();
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayIso;
+  const safeNum = Number.isFinite(Number(item.number)) && Number(item.number) > 0 ? Math.floor(Number(item.number)) : 1;
+  const parsedYear = Number(item.year) || parseInt(safeDate.slice(0, 4), 10) || new Date().getFullYear();
+
+  return {
+    id: ensureValidAtaUuid(item.id),
+    number: safeNum,
+    year: parsedYear,
+    formatted_number: String(item.formatted_number || `${String(safeNum).padStart(3, '0')}/${parsedYear}/EECAAMCOL/SEDUC/MT`).trim(),
+    module_source: (item.module_source || fallbackModule) as SchoolAta['module_source'],
+    category: (item.category || 'GERAL') as SchoolAta['category'],
+    pauta_assunto: String(item.pauta_assunto || 'Ata Escolar').trim(),
+    meeting_date: safeDate,
+    meeting_time_start: String(item.meeting_time_start || '08:00').trim(),
+    meeting_time_end: String(item.meeting_time_end || item.meeting_time_start || '09:30').trim(),
+    location: String(item.location || 'Escola Estadual Cívico-Militar André Antônio Maggi').trim(),
+    participants: Array.isArray(item.participants) ? item.participants : [],
+    objectives: String(item.objectives || '').trim(),
+    content_deliberations: String(item.content_deliberations || '').trim(),
+    forwarding_actions: String(item.forwarding_actions || '').trim(),
+    signatory_name: String(item.signatory_name || 'Gestão Escolar').trim(),
+    signatory_role: String(item.signatory_role || 'Responsável').trim(),
+    signatories: Array.isArray(item.signatories) ? item.signatories : [],
+    created_at: item.created_at || new Date().toISOString()
+  };
+};
+
 const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource, user }) => {
+  const [cloudSyncedIds, setCloudSyncedIds] = useState<Set<string>>(new Set());
   const [atas, setAtas] = useState<SchoolAta[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -238,7 +287,8 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
       console.warn('Erro ao carregar atas locais:', e);
     }
 
-    // 2. Fetch from Supabase (primary table school_atas, with fallback to civic_documents)
+    // 2. Fetch from Supabase (sempre consulta AMBAS as tabelas: school_atas + espelho civic_documents)
+    const dbMap = new Map<string, SchoolAta>();
     try {
       const { data: primaryData, error: primaryErr } = await supabase
         .from('school_atas')
@@ -246,29 +296,35 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
         .order('year', { ascending: false })
         .order('number', { ascending: false });
 
-      if (!primaryErr && primaryData && primaryData.length > 0) {
-        dbAtas = primaryData.map((d: any) => ({
-          ...d,
-          participants: Array.isArray(d.participants) ? d.participants : typeof d.participants === 'string' ? JSON.parse(d.participants || '[]') : [],
-          signatories: Array.isArray(d.signatories) ? d.signatories : typeof d.signatories === 'string' ? JSON.parse(d.signatories || '[]') : []
-        })) as SchoolAta[];
-      } else {
-        // Fallback: Query civic_documents table
-        const { data: fallbackData, error: fallbackErr } = await supabase
-          .from('civic_documents')
-          .select('*')
-          .in('template', ['official_ata', 'official_school_ata']);
+      if (!primaryErr && Array.isArray(primaryData)) {
+        primaryData.forEach((d: any) => {
+          if (!d?.id) return;
+          dbMap.set(d.id, {
+            ...d,
+            participants: Array.isArray(d.participants) ? d.participants : typeof d.participants === 'string' ? JSON.parse(d.participants || '[]') : [],
+            signatories: Array.isArray(d.signatories) ? d.signatories : typeof d.signatories === 'string' ? JSON.parse(d.signatories || '[]') : []
+          } as SchoolAta);
+        });
+      }
 
-        if (!fallbackErr && fallbackData && fallbackData.length > 0) {
-          dbAtas = fallbackData.map((d: any) => ({
+      // Sempre verifica também o espelho civic_documents para não ocultar atas que só gravaram no espelho
+      const { data: fallbackData, error: fallbackErr } = await supabase
+        .from('civic_documents')
+        .select('*')
+        .in('template', ['official_ata', 'official_school_ata']);
+
+      if (!fallbackErr && Array.isArray(fallbackData)) {
+        fallbackData.forEach((d: any) => {
+          if (!d?.id || dbMap.has(d.id)) return;
+          const normalized = sanitizeSchoolAtaForDb({
             id: d.id,
-            number: d.content?.number || 0,
+            number: d.content?.number || 1,
             year: d.content?.year || new Date().getFullYear(),
             formatted_number: d.content?.formatted_number || d.student_name,
             module_source: d.content?.module_source || d.student_class || 'CIVICO_MILITAR',
             category: d.content?.category || 'GERAL',
             pauta_assunto: d.content?.pauta_assunto || '',
-            meeting_date: d.content?.meeting_date || d.date?.split('T')[0] || new Date().toISOString().split('T')[0],
+            meeting_date: d.content?.meeting_date || d.date?.split('T')[0] || '',
             meeting_time_start: d.content?.meeting_time_start || '08:00',
             meeting_time_end: d.content?.meeting_time_end || '09:30',
             location: d.content?.location || 'Escola Estadual Cívico-Militar André Antônio Maggi',
@@ -279,52 +335,58 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
             signatory_name: d.content?.signatory_name || '',
             signatory_role: d.content?.signatory_role || '',
             signatories: d.content?.signatories || [],
-            created_at: d.date || new Date().toISOString()
-          }));
-        }
+            created_at: d.content?.created_at || d.date || new Date().toISOString()
+          });
+          dbMap.set(normalized.id, normalized);
+        });
       }
     } catch (e) {
       console.warn('Erro ao conectar com Supabase para atas:', e);
     }
 
-    // 3. Auto-sync: se existirem atas locais que ainda não estão no Supabase, subir para a nuvem
+    // 3. Auto-sync (resgate): se existirem atas locais que ainda não estão no Supabase, sobe para a nuvem
     if (localAtas.length > 0) {
-      const dbIds = new Set(dbAtas.map(a => a.id));
-      const dbFormatted = new Set(dbAtas.map(a => a.formatted_number));
-      const toUpload = localAtas.filter(a => !dbIds.has(a.id) && !dbFormatted.has(a.formatted_number) && !a.id?.startsWith('seed-'));
-      
-      if (toUpload.length > 0) {
+      const toUpload = localAtas.filter(a => a?.id && !String(a.id).startsWith('seed-'));
+
+      for (const rawItem of toUpload) {
+        const cleanItem = sanitizeSchoolAtaForDb(rawItem, moduleSource);
+        if (dbMap.has(cleanItem.id)) continue;
         try {
-          for (const item of toUpload) {
-            await supabase.from('school_atas').upsert([{
-              number: item.number,
-              year: item.year,
-              formatted_number: item.formatted_number,
-              module_source: item.module_source || 'COORDENACAO',
-              category: item.category || 'PEDAGOGICO',
-              pauta_assunto: item.pauta_assunto,
-              meeting_date: item.meeting_date,
-              meeting_time_start: item.meeting_time_start,
-              meeting_time_end: item.meeting_time_end,
-              location: item.location,
-              participants: item.participants || [],
-              objectives: item.objectives || '',
-              content_deliberations: item.content_deliberations || '',
-              forwarding_actions: item.forwarding_actions || '',
-              signatory_name: item.signatory_name,
-              signatory_role: item.signatory_role,
-              signatories: item.signatories || []
-            }]);
+          const { error: upPrimaryErr } = await supabase
+            .from('school_atas')
+            .upsert([cleanItem], { onConflict: 'id' });
+
+          const { error: upMirrorErr } = await supabase.from('civic_documents').upsert([{
+            id: cleanItem.id,
+            template: 'official_ata',
+            date: cleanItem.created_at,
+            timestamp: Date.now(),
+            student_name: cleanItem.formatted_number,
+            student_class: cleanItem.module_source,
+            content: cleanItem
+          }], { onConflict: 'id' });
+
+          if (!upPrimaryErr || !upMirrorErr) {
+            dbMap.set(cleanItem.id, cleanItem);
+          } else {
+            console.warn('Falha ao sincronizar ata local para o Supabase:', cleanItem.formatted_number, upPrimaryErr, upMirrorErr);
           }
         } catch (syncErr) {
-          console.warn('Erro ao subir atas locais para o Supabase:', syncErr);
+          console.warn('Erro ao subir ata local para o Supabase:', syncErr);
         }
       }
     }
 
+    dbAtas = Array.from(dbMap.values());
+    setCloudSyncedIds(new Set(dbMap.keys()));
+
     // 4. Merge Local + DB by ID
     const map = new Map<string, SchoolAta>();
-    localAtas.forEach(a => map.set(a.id, a));
+    localAtas.forEach(a => {
+      if (!a?.id) return;
+      const clean = sanitizeSchoolAtaForDb(a, moduleSource);
+      map.set(clean.id, clean);
+    });
     dbAtas.forEach(a => map.set(a.id, a));
 
     const mergedList = Array.from(map.values()).sort((a, b) => {
@@ -776,79 +838,82 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
           setPrintingAta(updatedAta);
         }
 
+        const sanitizedUpdated = sanitizeSchoolAtaForDb(updatedAta, moduleSource);
+        let savedInCloud = false;
+        let cloudErrMsg = '';
+
         try {
           const { data: updatedRows, error: primaryErr } = await supabase
             .from('school_atas')
             .update({
-              number: updatedAta.number,
-              year: updatedAta.year,
-              formatted_number: updatedAta.formatted_number,
-              module_source: updatedAta.module_source,
-              category: updatedAta.category,
-              pauta_assunto: updatedAta.pauta_assunto,
-              meeting_date: updatedAta.meeting_date,
-              meeting_time_start: updatedAta.meeting_time_start,
-              meeting_time_end: updatedAta.meeting_time_end,
-              location: updatedAta.location,
-              participants: updatedAta.participants,
-              objectives: updatedAta.objectives,
-              content_deliberations: updatedAta.content_deliberations,
-              forwarding_actions: updatedAta.forwarding_actions,
-              signatory_name: updatedAta.signatory_name,
-              signatory_role: updatedAta.signatory_role,
-              signatories: updatedAta.signatories
+              number: sanitizedUpdated.number,
+              year: sanitizedUpdated.year,
+              formatted_number: sanitizedUpdated.formatted_number,
+              module_source: sanitizedUpdated.module_source,
+              category: sanitizedUpdated.category,
+              pauta_assunto: sanitizedUpdated.pauta_assunto,
+              meeting_date: sanitizedUpdated.meeting_date,
+              meeting_time_start: sanitizedUpdated.meeting_time_start,
+              meeting_time_end: sanitizedUpdated.meeting_time_end,
+              location: sanitizedUpdated.location,
+              participants: sanitizedUpdated.participants,
+              objectives: sanitizedUpdated.objectives,
+              content_deliberations: sanitizedUpdated.content_deliberations,
+              forwarding_actions: sanitizedUpdated.forwarding_actions,
+              signatory_name: sanitizedUpdated.signatory_name,
+              signatory_role: sanitizedUpdated.signatory_role,
+              signatories: sanitizedUpdated.signatories
             })
-            .eq('id', updatedAta.id)
+            .eq('id', sanitizedUpdated.id)
             .select('id');
 
+          let finalPrimaryErr = primaryErr;
           if (primaryErr) {
             console.warn('Erro ao atualizar ata na tabela principal:', primaryErr);
           } else if (!updatedRows || updatedRows.length === 0) {
-            await supabase.from('school_atas').upsert([{
-              id: updatedAta.id,
-              number: updatedAta.number,
-              year: updatedAta.year,
-              formatted_number: updatedAta.formatted_number,
-              module_source: updatedAta.module_source,
-              category: updatedAta.category,
-              pauta_assunto: updatedAta.pauta_assunto,
-              meeting_date: updatedAta.meeting_date,
-              meeting_time_start: updatedAta.meeting_time_start,
-              meeting_time_end: updatedAta.meeting_time_end,
-              location: updatedAta.location,
-              participants: updatedAta.participants,
-              objectives: updatedAta.objectives,
-              content_deliberations: updatedAta.content_deliberations,
-              forwarding_actions: updatedAta.forwarding_actions,
-              signatory_name: updatedAta.signatory_name,
-              signatory_role: updatedAta.signatory_role,
-              signatories: updatedAta.signatories,
-              created_at: updatedAta.created_at
-            }], { onConflict: 'id' });
+            const { error: upsertErr } = await supabase
+              .from('school_atas')
+              .upsert([sanitizedUpdated], { onConflict: 'id' });
+            finalPrimaryErr = upsertErr;
+            if (upsertErr) {
+              console.warn('Erro ao fazer upsert da ata na tabela principal:', upsertErr);
+            }
           }
 
-          await supabase.from('civic_documents').upsert([{
-            id: updatedAta.id,
+          const { error: mirrorErr } = await supabase.from('civic_documents').upsert([{
+            id: sanitizedUpdated.id,
             template: 'official_ata',
-            date: updatedAta.created_at,
+            date: sanitizedUpdated.created_at,
             timestamp: Date.now(),
-            student_name: updatedAta.formatted_number,
-            student_class: updatedAta.module_source,
-            content: updatedAta
+            student_name: sanitizedUpdated.formatted_number,
+            student_class: sanitizedUpdated.module_source,
+            content: sanitizedUpdated
           }], { onConflict: 'id' });
-        } catch (err) {
+
+          savedInCloud = !finalPrimaryErr || !mirrorErr;
+          if (!savedInCloud) {
+            cloudErrMsg = finalPrimaryErr?.message || mirrorErr?.message || 'Erro de conexão';
+          } else {
+            setCloudSyncedIds(prev => new Set(prev).add(sanitizedUpdated.id));
+          }
+        } catch (err: any) {
           console.warn('Persistindo edição da ata em localStorage e nuvem:', err);
+          cloudErrMsg = err?.message || 'Erro de conexão';
         }
 
         handleCloseModal();
-        alert(`ATA Nº ${updatedAta.formatted_number} atualizada com sucesso!`);
+        if (savedInCloud) {
+          alert(`ATA Nº ${sanitizedUpdated.formatted_number} atualizada na nuvem com sucesso!`);
+        } else {
+          alert(`Atenção: a ATA Nº ${sanitizedUpdated.formatted_number} foi salva apenas neste computador porque falhou o envio para a nuvem (${cloudErrMsg}). Recarregue a página quando a conexão estabilizar para sincronizar.`);
+        }
         return;
       }
 
     const seqNum = customSequenceNumber ? parseInt(customSequenceNumber) || nextSequenceInfo.number : nextSequenceInfo.number;
     const formattedNum = `${String(seqNum).padStart(3, '0')}/${currentYear}/EECAAMCOL/SEDUC/MT`;
 
-    const newAta: SchoolAta = {
+    const newAta: SchoolAta = sanitizeSchoolAtaForDb({
       id: crypto.randomUUID(),
       number: seqNum,
       year: currentYear,
@@ -868,39 +933,26 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
       signatory_role: formData.signatory_role.trim() || 'Responsável',
       signatories: formData.participants,
       created_at: new Date().toISOString()
-    };
+    }, moduleSource);
 
     // Update local state and localStorage
     const updatedList = [newAta, ...atas];
     setAtas(updatedList);
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updatedList));
 
-    // Save to Supabase in background (dual sync)
+    // Save to Supabase (dual sync com validação real de erro)
+    let savedInCloud = false;
+    let cloudErrMsg = '';
     try {
-      const { error: primaryErr } = await supabase.from('school_atas').insert([{
-        id: newAta.id,
-        number: newAta.number,
-        year: newAta.year,
-        formatted_number: newAta.formatted_number,
-        module_source: newAta.module_source,
-        category: newAta.category,
-        pauta_assunto: newAta.pauta_assunto,
-        meeting_date: newAta.meeting_date,
-        meeting_time_start: newAta.meeting_time_start,
-        meeting_time_end: newAta.meeting_time_end,
-        location: newAta.location,
-        participants: newAta.participants,
-        objectives: newAta.objectives,
-        content_deliberations: newAta.content_deliberations,
-        forwarding_actions: newAta.forwarding_actions,
-        signatory_name: newAta.signatory_name,
-        signatory_role: newAta.signatory_role,
-        signatories: newAta.signatories,
-        created_at: newAta.created_at
-      }]);
+      const { error: primaryErr } = await supabase
+        .from('school_atas')
+        .upsert([newAta], { onConflict: 'id' });
+      if (primaryErr) {
+        console.error('Erro ao gravar nova ata em school_atas:', primaryErr);
+      }
 
       // Always also save to active civic_documents table as secondary cloud sync
-      await supabase.from('civic_documents').upsert([{
+      const { error: mirrorErr } = await supabase.from('civic_documents').upsert([{
         id: newAta.id,
         template: 'official_ata',
         date: newAta.created_at,
@@ -910,14 +962,25 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
         content: newAta
       }], { onConflict: 'id' });
 
-    } catch (e) {
+      savedInCloud = !primaryErr || !mirrorErr;
+      if (savedInCloud) {
+        setCloudSyncedIds(prev => new Set(prev).add(newAta.id));
+      } else {
+        cloudErrMsg = primaryErr?.message || mirrorErr?.message || 'Erro de conexão';
+      }
+    } catch (e: any) {
       console.warn('Persistindo ata em localStorage e nuvem:', e);
+      cloudErrMsg = e?.message || 'Erro de conexão';
     }
 
       handleCloseModal();
       setFormData(getDefaultFormData());
       setCustomSequenceNumber('');
-      alert(`ATA Nº ${newAta.formatted_number} registrada e arquivada com sucesso!`);
+      if (savedInCloud) {
+        alert(`ATA Nº ${newAta.formatted_number} registrada na nuvem (visível para todos os perfis) com sucesso!`);
+      } else {
+        alert(`Atenção: a ATA Nº ${newAta.formatted_number} foi salva apenas neste computador porque houve erro ao enviar para a nuvem (${cloudErrMsg}). Recarregue a página quando a conexão estabilizar para sincronizar.`);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -1081,11 +1144,25 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
                         <span className="font-mono text-[11px] font-black text-blue-700 bg-blue-50 px-3 py-1.5 rounded-xl border border-blue-100 block max-w-max">
                           ATA Nº {ata.formatted_number}
                         </span>
-                        {(/PAS/i.test(ata.formatted_number || '') || /ATRIBUI[ÇC][ÃA]O/i.test(ata.pauta_assunto || '')) && (
-                          <span className="mt-1 px-2 py-0.5 text-[8px] font-black rounded-md border uppercase bg-emerald-50 text-emerald-700 border-emerald-200 inline-block">
-                            Atribuição PAS
-                          </span>
-                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {(/PAS/i.test(ata.formatted_number || '') || /ATRIBUI[ÇC][ÃA]O/i.test(ata.pauta_assunto || '')) && (
+                            <span className="px-2 py-0.5 text-[8px] font-black rounded-md border uppercase bg-emerald-50 text-emerald-700 border-emerald-200 inline-block">
+                              Atribuição PAS
+                            </span>
+                          )}
+                          {cloudSyncedIds.has(ata.id) ? (
+                            <span className="px-2 py-0.5 text-[8px] font-black rounded-md border uppercase bg-sky-50 text-sky-700 border-sky-200 inline-block">
+                              Nuvem
+                            </span>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 text-[8px] font-black rounded-md border uppercase bg-amber-100 text-amber-800 border-amber-300 inline-block"
+                              title="Esta ata ainda está apenas neste computador. Recarregue a página para sincronizar."
+                            >
+                              Só neste PC
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="p-4 whitespace-nowrap">
