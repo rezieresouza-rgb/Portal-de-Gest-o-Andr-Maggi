@@ -369,6 +369,8 @@ export const buildAssignmentAtaContent = (params: {
         if (p.disciplineId !== disc.id || p.teacherName.trim().length === 0) return false;
         const stCheck = packageStats.get(p.id);
         const allocCheck = stCheck?.allocatedHours || 0;
+        // Só inclui na Ata professores que de fato receberam aulas/turmas na matriz
+        if (allocCheck <= 0) return false;
         const hasOverflowAdditional = !p.isAdditional && p.targetHours > 0 && allocCheck > p.targetHours;
         if (classFilter === 'REGULAR') return !p.isAdditional;
         if (classFilter === 'ADICIONAL') return !!p.isAdditional || hasOverflowAdditional;
@@ -659,9 +661,13 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
 
   return (
     <div
-      className="atribuicao-ata-print-root bg-white text-black flex flex-col justify-between min-h-[268mm]"
+      className="atribuicao-ata-print-root bg-white text-black flex flex-col justify-between min-h-[268mm] print:min-h-0 print:block"
       style={{ fontFamily: 'Times New Roman, Georgia, serif', color: '#000000' }}
     >
+      <table className="w-full border-collapse flex-1">
+        <tbody>
+          <tr>
+            <td className="p-0 align-top">
       <div className="flex-1 flex flex-col justify-start">
         {/* CABEÇALHO OFICIAL PADRÃO DOS OFÍCIOS E ATAS DO SISTEMA */}
         <div className="flex items-center justify-between border-b-2 border-black pb-3 mb-5">
@@ -975,6 +981,15 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
           )}
         </div>
       </div>
+            </td>
+          </tr>
+        </tbody>
+        <tfoot className="hidden print:table-footer-group">
+          <tr>
+            <td className="p-0" style={{ height: '21mm' }} />
+          </tr>
+        </tfoot>
+      </table>
 
       {/* RODAPÉ OFICIAL PADRÃO DOS OFÍCIOS E ATAS DO SISTEMA */}
       <div
@@ -1276,9 +1291,13 @@ export const ArchivedAssignmentAtaDocument: React.FC<{ ata: ArchivedAssignmentAt
 
   return (
     <div
-      className="atribuicao-ata-print-root bg-white text-black flex flex-col justify-between min-h-[268mm]"
+      className="atribuicao-ata-print-root bg-white text-black flex flex-col justify-between min-h-[268mm] print:min-h-0 print:block"
       style={{ fontFamily: 'Times New Roman, Georgia, serif', color: '#000000' }}
     >
+      <table className="w-full border-collapse flex-1">
+        <tbody>
+          <tr>
+            <td className="p-0 align-top">
       <div className="flex-1 flex flex-col justify-start">
         {/* CABEÇALHO OFICIAL PADRÃO DOS OFÍCIOS E ATAS DO SISTEMA */}
         <div className="flex items-center justify-between border-b-2 border-black pb-3 mb-5">
@@ -1356,6 +1375,15 @@ export const ArchivedAssignmentAtaDocument: React.FC<{ ata: ArchivedAssignmentAt
           ))}
         </div>
       </div>
+            </td>
+          </tr>
+        </tbody>
+        <tfoot className="hidden print:table-footer-group">
+          <tr>
+            <td className="p-0" style={{ height: '21mm' }} />
+          </tr>
+        </tfoot>
+      </table>
 
       {/* RODAPÉ OFICIAL PADRÃO DOS OFÍCIOS E ATAS DO SISTEMA */}
       <div
@@ -1860,6 +1888,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         .filter(p => {
           if (!p.teacherName.trim()) return false;
           const allocCheck = packageStats.get(p.id)?.allocatedHours || 0;
+          if (allocCheck <= 0) return false;
           const hasOverflow = !p.isAdditional && p.targetHours > 0 && allocCheck > p.targetHours;
           if (classFilter === 'REGULAR' && p.isAdditional) return false;
           if (classFilter === 'ADICIONAL' && !p.isAdditional && !hasOverflow) return false;

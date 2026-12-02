@@ -4635,7 +4635,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
           .atribuicao-ata-print-root {
             color: #000000 !important;
             background: #ffffff !important;
-            padding-bottom: 22mm !important;
+            padding-bottom: 0 !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
