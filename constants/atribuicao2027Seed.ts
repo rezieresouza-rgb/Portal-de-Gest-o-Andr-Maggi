@@ -27,6 +27,167 @@ export interface AssignmentPackage {
   notes?: string;
 }
 
+export type StaffRoleCategory =
+  | 'GESTAO'
+  | 'APOIO_PEDAGOGICO'
+  | 'CIVICO_MILITAR'
+  | 'ADMINISTRATIVO_APOIO'
+  | 'READEQUADOS';
+
+export interface StaffRoleCategoryMeta {
+  id: StaffRoleCategory;
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+  headerClass: string;
+  borderClass: string;
+}
+
+export const STAFF_ROLE_CATEGORIES: StaffRoleCategoryMeta[] = [
+  {
+    id: 'GESTAO',
+    label: 'Gestão Escolar & Direção',
+    shortLabel: 'Gestão',
+    badgeClass: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+    headerClass: 'bg-indigo-50/80 text-indigo-950',
+    borderClass: 'border-indigo-200'
+  },
+  {
+    id: 'APOIO_PEDAGOGICO',
+    label: 'Apoio Pedagógico, Educação Especial & Projetos',
+    shortLabel: 'Pedagógico & Projetos',
+    badgeClass: 'bg-violet-100 text-violet-800 border-violet-200',
+    headerClass: 'bg-violet-50/80 text-violet-950',
+    borderClass: 'border-violet-200'
+  },
+  {
+    id: 'CIVICO_MILITAR',
+    label: 'Gestão Cívico-Militar',
+    shortLabel: 'Cívico-Militar',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-200',
+    headerClass: 'bg-amber-50/80 text-amber-950',
+    borderClass: 'border-amber-200'
+  },
+  {
+    id: 'ADMINISTRATIVO_APOIO',
+    label: 'Administrativo & Apoio Escolar (TAE / AAE)',
+    shortLabel: 'Admin. & Apoio',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    headerClass: 'bg-emerald-50/80 text-emerald-950',
+    borderClass: 'border-emerald-200'
+  },
+  {
+    id: 'READEQUADOS',
+    label: 'Servidores em Readequação Funcional',
+    shortLabel: 'Readequados',
+    badgeClass: 'bg-rose-100 text-rose-800 border-rose-200',
+    headerClass: 'bg-rose-50/80 text-rose-950',
+    borderClass: 'border-rose-200'
+  }
+];
+
+export const getStaffRoleCategoryMeta = (cat?: StaffRoleCategory): StaffRoleCategoryMeta =>
+  STAFF_ROLE_CATEGORIES.find(c => c.id === cat) || STAFF_ROLE_CATEGORIES[0];
+
+export interface StaffRoleSlot {
+  id: string;
+  staffName: string; // '' quando vaga aberta
+  staffId?: string;
+  bondType: TeacherBondType;
+  shift: AssignmentShift | 'INTEGRAL';
+  notes?: string;
+}
+
+export interface StaffRoleQuota {
+  id: string;
+  code: string;        // Código SEDUC-MT (ex: '2', '3', '10851', '11417')
+  roleName: string;    // Sigla oficial da planilha (ex: 'DIRETOR', 'COORD. PED.')
+  fullTitle: string;   // Descrição amigável do cargo
+  category: StaffRoleCategory;
+  quantity: number;    // Quantidade prevista de vagas
+  slots: StaffRoleSlot[];
+}
+
+export const buildEmptySlots = (roleId: string, quantity: number, defaultShift: AssignmentShift | 'INTEGRAL' = 'INTEGRAL'): StaffRoleSlot[] => {
+  const safeQty = Math.max(0, Math.floor(quantity || 0));
+  return Array.from({ length: safeQty }, (_, idx) => ({
+    id: `${roleId}_slot_${idx + 1}`,
+    staffName: '',
+    bondType: 'A_DEFINIR',
+    shift: defaultShift,
+    notes: ''
+  }));
+};
+
+export const resizeRoleSlots = (role: StaffRoleQuota, nextQuantity: number): StaffRoleSlot[] => {
+  const safeQty = Math.max(0, Math.floor(nextQuantity || 0));
+  const current = Array.isArray(role.slots) ? [...role.slots] : [];
+  if (safeQty === current.length) return current;
+  if (safeQty > current.length) {
+    const added: StaffRoleSlot[] = [];
+    for (let i = current.length; i < safeQty; i++) {
+      added.push({
+        id: `${role.id}_slot_${i + 1}_${Date.now()}`,
+        staffName: '',
+        bondType: 'A_DEFINIR',
+        shift: 'INTEGRAL',
+        notes: ''
+      });
+    }
+    return [...current, ...added];
+  }
+  // Ao reduzir, prioriza manter os slots já preenchidos
+  const filled = current.filter(s => s.staffName.trim().length > 0);
+  const empty = current.filter(s => !s.staffName.trim());
+  return [...filled, ...empty].slice(0, safeQty);
+};
+
+/**
+ * Quadro oficial de Cargos & Funções (Códigos SEDUC-MT) — E.E. André Antônio Maggi.
+ */
+export const createDefaultStaffRoles = (): StaffRoleQuota[] => {
+  const defs: Array<{
+    code: string;
+    roleName: string;
+    fullTitle: string;
+    category: StaffRoleCategory;
+    quantity: number;
+    defaultShift?: AssignmentShift | 'INTEGRAL';
+  }> = [
+    { code: '2',     roleName: 'DIRETOR',       fullTitle: 'Diretor(a) Escolar',                           category: 'GESTAO',               quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '3',     roleName: 'COORD. PED.',   fullTitle: 'Coordenador(a) Pedagógico(a)',                 category: 'GESTAO',               quantity: 2, defaultShift: 'INTEGRAL' },
+    { code: '7',     roleName: 'TAE',           fullTitle: 'Técnico Administrativo Educacional (TAE)',     category: 'ADMINISTRATIVO_APOIO', quantity: 2, defaultShift: 'INTEGRAL' },
+    { code: '10',    roleName: 'NUTRIÇÃO',      fullTitle: 'Apoio Administrativo — Nutrição Escolar',      category: 'ADMINISTRATIVO_APOIO', quantity: 3, defaultShift: 'MATUTINO' },
+    { code: '15',    roleName: 'SECRETÁRIO',    fullTitle: 'Secretário(a) Escolar',                        category: 'GESTAO',               quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '10851', roleName: 'LIMPEZA',       fullTitle: 'Apoio Administrativo — Limpeza / Manutenção',  category: 'ADMINISTRATIVO_APOIO', quantity: 5, defaultShift: 'INTEGRAL' },
+    { code: '10714', roleName: 'VIGILÂNCIA',    fullTitle: 'Apoio Administrativo — Vigilância Patrimonial',category: 'ADMINISTRATIVO_APOIO', quantity: 3, defaultShift: 'INTEGRAL' },
+    { code: '11229', roleName: 'APA',           fullTitle: 'Apoio Pedagógico à Aprendizagem (APA)',        category: 'APOIO_PEDAGOGICO',     quantity: 1, defaultShift: 'MATUTINO' },
+    { code: '10948', roleName: 'BIBLIOTECA',    fullTitle: 'Biblioteca / Sala de Leitura',                 category: 'APOIO_PEDAGOGICO',     quantity: 0, defaultShift: 'INTEGRAL' },
+    { code: '10770', roleName: 'SRM/PROF',      fullTitle: 'Sala de Recursos Multifuncionais (SRM)',       category: 'APOIO_PEDAGOGICO',     quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '11362', roleName: 'PAE 02',        fullTitle: 'Profissional de Apoio Escolar (PAE 02)',       category: 'APOIO_PEDAGOGICO',     quantity: 0, defaultShift: 'MATUTINO' },
+    { code: '11417', roleName: 'MEDIAÇÃO',      fullTitle: 'Mediação Escolar / Justiça Restaurativa',      category: 'APOIO_PEDAGOGICO',     quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '11368', roleName: 'GEST. EDUC.',   fullTitle: 'Gestor(a) Educacional (Cívico-Militar)',       category: 'CIVICO_MILITAR',       quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '11369', roleName: 'MONITOR',       fullTitle: 'Monitor(a) Cívico-Militar',                    category: 'CIVICO_MILITAR',       quantity: 3, defaultShift: 'INTEGRAL' },
+    { code: '10945', roleName: 'EDUCARTE/PROF', fullTitle: 'Projeto Educarte (Professor)',                 category: 'APOIO_PEDAGOGICO',     quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '11260', roleName: 'READEQ./PROF',  fullTitle: 'Professor(a) em Readequação Funcional',        category: 'READEQUADOS',          quantity: 4, defaultShift: 'INTEGRAL' },
+    { code: '11261', roleName: 'READEQ/TAE',    fullTitle: 'Técnico Administrativo (TAE) Readequado',      category: 'READEQUADOS',          quantity: 1, defaultShift: 'INTEGRAL' },
+    { code: '11262', roleName: 'READEQ./AAE',   fullTitle: 'Apoio Administrativo (AAE) Readequado',        category: 'READEQUADOS',          quantity: 4, defaultShift: 'INTEGRAL' }
+  ];
+
+  return defs.map(d => {
+    const id = `role_${d.code}`;
+    return {
+      id,
+      code: d.code,
+      roleName: d.roleName,
+      fullTitle: d.fullTitle,
+      category: d.category,
+      quantity: d.quantity,
+      slots: buildEmptySlots(id, d.quantity, d.defaultShift || 'INTEGRAL')
+    };
+  });
+};
+
 export interface ClassAssignmentPlan {
   year: number;
   title: string;
@@ -36,6 +197,8 @@ export interface ClassAssignmentPlan {
   packages: AssignmentPackage[];
   /** Chave: `${disciplineId}::${classroomId}` -> Valor: `packageId` */
   allocations: Record<string, string>;
+  /** Quadro de Cargos & Funções (Gestão, Apoio Pedagógico, Cívico-Militar, TAE/AAE e Readequados) */
+  staffRoles?: StaffRoleQuota[];
   updatedAt: string;
   updatedBy?: string;
 }
@@ -152,6 +315,7 @@ export const createDefaultAssignmentPlan = (year: number = 2027): ClassAssignmen
     disciplines,
     packages,
     allocations: {},
+    staffRoles: createDefaultStaffRoles(),
     updatedAt: new Date().toISOString()
   };
 };

@@ -20,7 +20,12 @@ import {
   X,
   Search,
   AlertCircle,
-  Loader2
+  Loader2,
+  Briefcase,
+  Sparkles,
+  Table,
+  LayoutGrid,
+  Minus
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabaseClient';
@@ -31,6 +36,14 @@ import {
   AssignmentPackage,
   AssignmentShift,
   TeacherBondType,
+  StaffRoleCategory,
+  StaffRoleQuota,
+  StaffRoleSlot,
+  STAFF_ROLE_CATEGORIES,
+  getStaffRoleCategoryMeta,
+  createDefaultStaffRoles,
+  resizeRoleSlots,
+  buildEmptySlots,
   PACKAGE_COLOR_PALETTE,
   getPackageColorMeta,
   makeAllocationKey,
@@ -77,7 +90,7 @@ const BOND_LABELS: Record<TeacherBondType, { label: string; color: string }> = {
 
 const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({ user }) => {
   const [activeYear, setActiveYear] = useState<number>(2027);
-  const [subTab, setSubTab] = useState<'matriz' | 'pacotes' | 'professores' | 'estrutura'>('matriz');
+  const [subTab, setSubTab] = useState<'matriz' | 'pacotes' | 'professores' | 'cargos' | 'estrutura'>('matriz');
   const [plan, setPlan] = useState<ClassAssignmentPlan>(() => createDefaultAssignmentPlan(2027));
   const [loading, setLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -99,6 +112,18 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Pré-visualização A4
   const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
+  const [printScope, setPrintScope] = useState<'tudo' | 'aulas' | 'cargos'>('tudo');
+
+  // Estados da sub-aba Quadro de Cargos (SEDUC-MT)
+  const [roleCategoryFilter, setRoleCategoryFilter] = useState<'ALL' | StaffRoleCategory>('ALL');
+  const [roleViewMode, setRoleViewMode] = useState<'categorias' | 'tabela'>('categorias');
+  const [roleSearch, setRoleSearch] = useState<string>('');
+  const [isAddRoleOpen, setIsAddRoleOpen] = useState<boolean>(false);
+  const [newRoleCode, setNewRoleCode] = useState<string>('');
+  const [newRoleName, setNewRoleName] = useState<string>('');
+  const [newRoleFullTitle, setNewRoleFullTitle] = useState<string>('');
+  const [newRoleCategory, setNewRoleCategory] = useState<StaffRoleCategory>('APOIO_PEDAGOGICO');
+  const [newRoleQty, setNewRoleQty] = useState<number>(1);
 
   // Formulários da aba Estrutura
   const [newClassGrade, setNewClassGrade] = useState<string>('6º ANO');
@@ -195,6 +220,14 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       // 4. Seed inicial fiel à Prévia 2027
       if (!loaded) {
         loaded = createDefaultAssignmentPlan(activeYear);
+      }
+
+      // Garante retrocompatibilidade com planos salvos antes da aba Quadro de Cargos
+      if (!loaded.staffRoles || !Array.isArray(loaded.staffRoles) || loaded.staffRoles.length === 0) {
+        loaded = {
+          ...loaded,
+          staffRoles: createDefaultStaffRoles()
+        };
       }
 
       if (!cancelled) {
@@ -509,6 +542,274 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     () => plan.packages.filter(p => !p.teacherName.trim()),
     [plan.packages]
   );
+
+  // =========================================================================
+  // QUADRO DE CARGOS & FUNÇÕES (SEDUC-MT) — CÁLCULOS E AÇÕES
+  // =========================================================================
+  const staffRoles = useMemo<StaffRoleQuota[]>(
+    () => (Array.isArray(plan.staffRoles) && plan.staffRoles.length > 0 ? plan.staffRoles : createDefaultStaffRoles()),
+    [plan.staffRoles]
+  );
+
+  const staffRolesSummary = useMemo(() => {
+    let totalQuota = 0;
+    let totalFilled = 0;
+    const byCategory: Record<StaffRoleCategory, { rolesCount: number; quota: number; filled: number }> = {
+      GESTAO: { rolesCount: 0, quota: 0, filled: 0 },
+      APOIO_PEDAGOGICO: { rolesCount: 0, quota: 0, filled: 0 },
+      CIVICO_MILITAR: { rolesCount: 0, quota: 0, filled: 0 },
+      ADMINISTRATIVO_APOIO: { rolesCount: 0, quota: 0, filled: 0 },
+      READEQUADOS: { rolesCount: 0, quota: 0, filled: 0 }
+    };
+
+    staffRoles.forEach(r => {
+      const qty = Math.max(0, Number(r.quantity) || 0);
+      const filled = (r.slots || []).filter(s => s.staffName.trim().length > 0).length;
+      totalQuota += qty;
+      totalFilled += Math.min(filled, qty > 0 ? qty : filled);
+      const bucket = byCategory[r.category] || byCategory.APOIO_PEDAGOGICO;
+      bucket.rolesCount += 1;
+      bucket.quota += qty;
+      bucket.filled += Math.min(filled, qty > 0 ? qty : filled);
+    });
+
+    const totalOpen = Math.max(0, totalQuota - totalFilled);
+    const pctFilled = totalQuota > 0 ? Math.round((totalFilled / totalQuota) * 100) : 0;
+
+    return {
+      totalCodes: staffRoles.length,
+      totalQuota,
+      totalFilled,
+      totalOpen,
+      pctFilled,
+      byCategory
+    };
+  }, [staffRoles]);
+
+  const filteredStaffRoles = useMemo(() => {
+    const q = normalizeText(roleSearch);
+    return staffRoles.filter(r => {
+      if (roleCategoryFilter !== 'ALL' && r.category !== roleCategoryFilter) return false;
+      if (!q) return true;
+      const slotsNames = (r.slots || []).map(s => s.staffName).join(' ');
+      const hay = normalizeText(`${r.code} ${r.roleName} ${r.fullTitle} ${slotsNames}`);
+      return hay.includes(q);
+    });
+  }, [staffRoles, roleCategoryFilter, roleSearch]);
+
+  const handleUpdateRoleQuantity = (roleId: string, nextQuantity: number) => {
+    const safeQty = Math.max(0, Math.min(30, Math.floor(Number(nextQuantity) || 0)));
+    mutatePlan(prev => {
+      const currentRoles = prev.staffRoles && prev.staffRoles.length > 0 ? prev.staffRoles : createDefaultStaffRoles();
+      return {
+        ...prev,
+        staffRoles: currentRoles.map(r =>
+          r.id === roleId
+            ? { ...r, quantity: safeQty, slots: resizeRoleSlots(r, safeQty) }
+            : r
+        )
+      };
+    });
+  };
+
+  const handleUpdateRoleMeta = (roleId: string, patch: Partial<Pick<StaffRoleQuota, 'code' | 'roleName' | 'fullTitle' | 'category'>>) => {
+    mutatePlan(prev => {
+      const currentRoles = prev.staffRoles && prev.staffRoles.length > 0 ? prev.staffRoles : createDefaultStaffRoles();
+      return {
+        ...prev,
+        staffRoles: currentRoles.map(r => (r.id === roleId ? { ...r, ...patch } : r))
+      };
+    });
+  };
+
+  const handleUpdateRoleSlot = (roleId: string, slotId: string, patch: Partial<StaffRoleSlot>) => {
+    mutatePlan(prev => {
+      const currentRoles = prev.staffRoles && prev.staffRoles.length > 0 ? prev.staffRoles : createDefaultStaffRoles();
+      return {
+        ...prev,
+        staffRoles: currentRoles.map(r => {
+          if (r.id !== roleId) return r;
+          return {
+            ...r,
+            slots: (r.slots || []).map(sl => {
+              if (sl.id !== slotId) return sl;
+              const merged = { ...sl, ...patch };
+              // Se o nome selecionado bater com um servidor do RH, vincula ID e turno automaticamente
+              if (patch.staffName !== undefined) {
+                const match = staffOptions.find(so => normalizeText(so.name) === normalizeText(patch.staffName));
+                if (match) {
+                  merged.staffId = match.id;
+                  const shUp = match.shift.toUpperCase();
+                  if (shUp === 'MATUTINO' || shUp === 'VESPERTINO' || shUp === 'INTEGRAL') {
+                    merged.shift = shUp;
+                  }
+                  if (merged.bondType === 'A_DEFINIR') {
+                    merged.bondType = 'EFETIVO';
+                  }
+                } else {
+                  merged.staffId = undefined;
+                }
+              }
+              return merged;
+            })
+          };
+        })
+      };
+    });
+  };
+
+  const handleAddStaffRole = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = newRoleCode.trim();
+    const roleName = newRoleName.trim().toUpperCase();
+    if (!code || !roleName) return;
+
+    const id = `role_${code.replace(/[^a-z0-9]/gi, '')}_${Date.now()}`;
+    const qty = Math.max(0, Math.min(30, Math.floor(Number(newRoleQty) || 0)));
+    const newItem: StaffRoleQuota = {
+      id,
+      code,
+      roleName,
+      fullTitle: newRoleFullTitle.trim() || roleName,
+      category: newRoleCategory,
+      quantity: qty,
+      slots: buildEmptySlots(id, qty, 'INTEGRAL')
+    };
+
+    mutatePlan(prev => {
+      const currentRoles = prev.staffRoles && prev.staffRoles.length > 0 ? prev.staffRoles : createDefaultStaffRoles();
+      return {
+        ...prev,
+        staffRoles: [...currentRoles, newItem]
+      };
+    });
+
+    setNewRoleCode('');
+    setNewRoleName('');
+    setNewRoleFullTitle('');
+    setNewRoleQty(1);
+    setIsAddRoleOpen(false);
+  };
+
+  const handleDeleteStaffRole = (role: StaffRoleQuota) => {
+    if (!window.confirm(`Remover o cargo "${role.code} — ${role.roleName}" do quadro de lotação?`)) return;
+    mutatePlan(prev => {
+      const currentRoles = prev.staffRoles && prev.staffRoles.length > 0 ? prev.staffRoles : createDefaultStaffRoles();
+      return {
+        ...prev,
+        staffRoles: currentRoles.filter(r => r.id !== role.id)
+      };
+    });
+  };
+
+  const handleRestoreDefaultStaffRoles = () => {
+    if (!window.confirm('Restaurar a tabela oficial com os 18 cargos SEDUC-MT (34 vagas)? Os nomes preenchidos na aba de cargos serão reiniciados.')) {
+      return;
+    }
+    mutatePlan(prev => ({
+      ...prev,
+      staffRoles: createDefaultStaffRoles()
+    }));
+  };
+
+  const handleAutoSuggestRolesFromRH = () => {
+    if (staffOptions.length === 0) {
+      alert('Nenhum servidor ativo carregado do RH no momento.');
+      return;
+    }
+
+    const matchRule = (roleCode: string, s: StaffOption): boolean => {
+      const jf = normalizeText(s.jobFunction);
+      const st = normalizeText(s.serverType);
+      const combined = `${jf} ${st}`;
+
+      switch (roleCode) {
+        case '2':
+          return jf.includes('diretor');
+        case '3':
+          return jf.includes('coordenacao pedagogica') && !jf.includes('auxiliar');
+        case '15':
+          return jf.includes('secretari');
+        case '7':
+          return (jf.includes('tae') || st.includes('tecnico') || jf.includes('secretaria') || jf.includes('auxiliar de coordenacao')) && !jf.includes('readeq') && !jf.includes('secretario');
+        case '10':
+          return combined.includes('nutric') || combined.includes('merend') || combined.includes('cozin');
+        case '10851':
+          return combined.includes('limpez') || combined.includes('manutenc') || combined.includes('servicos gerais');
+        case '10714':
+          return combined.includes('vigil') || combined.includes('portar');
+        case '11229':
+          return jf === 'apa' || jf.includes(' apa') || jf.includes('apa ');
+        case '10948':
+          return combined.includes('bibliotec');
+        case '10770':
+          return combined.includes('sala de recursos') || combined.includes('srm') || combined.includes('aee');
+        case '11362':
+          return combined.includes('pae') || combined.includes('cuidador') || combined.includes('apoio escolar');
+        case '11417':
+          return combined.includes('mediad') || combined.includes('mediac');
+        case '11368':
+          return combined.includes('gestor educacional') || combined.includes('gest. educ') || combined.includes('diretor militar');
+        case '11369':
+          return combined.includes('monitor');
+        case '10945':
+          return combined.includes('educarte') || combined.includes('banda') || combined.includes('fanfarra');
+        case '11260':
+          return combined.includes('readeq') && combined.includes('prof');
+        case '11261':
+          return combined.includes('readeq') && (combined.includes('tae') || combined.includes('tecnic'));
+        case '11262':
+          return combined.includes('readeq') && (combined.includes('aae') || combined.includes('apoio'));
+        default:
+          return false;
+      }
+    };
+
+    const usedNames = new Set<string>();
+    staffRoles.forEach(r => {
+      (r.slots || []).forEach(sl => {
+        if (sl.staffName.trim()) usedNames.add(normalizeText(sl.staffName));
+      });
+    });
+
+    let filledCount = 0;
+    const updatedRoles = staffRoles.map(role => {
+      if (role.quantity <= 0) return role;
+      const candidates = staffOptions.filter(
+        s => !usedNames.has(normalizeText(s.name)) && matchRule(role.code, s)
+      );
+      if (candidates.length === 0) return role;
+
+      let cIdx = 0;
+      const nextSlots = (role.slots || []).map(sl => {
+        if (sl.staffName.trim() || cIdx >= candidates.length) return sl;
+        const chosen = candidates[cIdx++];
+        usedNames.add(normalizeText(chosen.name));
+        filledCount++;
+        const shUp = chosen.shift.toUpperCase();
+        return {
+          ...sl,
+          staffName: chosen.name,
+          staffId: chosen.id,
+          bondType: 'EFETIVO' as TeacherBondType,
+          shift: (shUp === 'MATUTINO' || shUp === 'VESPERTINO' || shUp === 'INTEGRAL' ? shUp : sl.shift) as AssignmentShift | 'INTEGRAL'
+        };
+      });
+
+      return { ...role, slots: nextSlots };
+    });
+
+    if (filledCount === 0) {
+      alert('Nenhuma nova correspondência automática encontrada no RH para as vagas em aberto.');
+      return;
+    }
+
+    mutatePlan(prev => ({
+      ...prev,
+      staffRoles: updatedRoles
+    }));
+    alert(`${filledCount} vaga(s) preenchida(s) automaticamente a partir do cadastro de Servidores/RH! Revise e clique em "Salvar na Nuvem" para confirmar.`);
+  };
 
   // =========================================================================
   // AÇÕES DE ALOCAÇÃO NA MATRIZ E GESTÃO DE PACOTES
@@ -953,6 +1254,37 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     const wsProf = XLSX.utils.json_to_sheet(profRows);
     XLSX.utils.book_append_sheet(wb, wsProf, 'Resumo por Professor');
 
+    // Aba 4: Quadro de Cargos (SEDUC-MT)
+    const cargosRows = staffRoles.map(r => {
+      const filledSlots = (r.slots || []).filter(s => s.staffName.trim());
+      const openCount = Math.max(0, r.quantity - filledSlots.length);
+      return {
+        Codigo: r.code,
+        Cargo: r.roleName,
+        Descricao: r.fullTitle,
+        Categoria: getStaffRoleCategoryMeta(r.category).label,
+        Quantidade: r.quantity,
+        Preenchidas: filledSlots.length,
+        Em_Aberto: openCount,
+        Servidores_Lotados:
+          filledSlots
+            .map(s => `${s.staffName} (${s.shift} • ${BOND_LABELS[s.bondType]?.label || s.bondType})`)
+            .join(' | ') || (r.quantity === 0 ? 'Sem vaga prevista' : 'Vaga(s) em aberto')
+      };
+    });
+    cargosRows.push({
+      Codigo: 'TOTAL',
+      Cargo: `${staffRolesSummary.totalCodes} CARGOS`,
+      Descricao: 'Total Geral do Quadro de Pessoal',
+      Categoria: 'TODOS',
+      Quantidade: staffRolesSummary.totalQuota,
+      Preenchidas: staffRolesSummary.totalFilled,
+      Em_Aberto: staffRolesSummary.totalOpen,
+      Servidores_Lotados: `${staffRolesSummary.pctFilled}% preenchido`
+    });
+    const wsCargos = XLSX.utils.json_to_sheet(cargosRows);
+    XLSX.utils.book_append_sheet(wb, wsCargos, 'Quadro de Cargos');
+
     XLSX.writeFile(wb, `Atribuicao_Aulas_${activeYear}_EE_Andre_Maggi.xlsx`);
   };
 
@@ -1279,7 +1611,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             </p>
             <h1 className="text-xs sm:text-sm font-black uppercase text-slate-950">{plan.schoolName}</h1>
             <h2 className="text-xs font-black uppercase tracking-wider text-indigo-900">
-              {plan.title} — Atribuição de Aulas e Pacotes
+              {plan.title} — {printScope === 'cargos' ? 'Quadro de Cargos & Funções (SEDUC-MT)' : printScope === 'aulas' ? 'Atribuição de Aulas e Pacotes' : 'Atribuição de Aulas, Pacotes e Quadro de Cargos'}
             </h2>
           </div>
           <img
@@ -1292,100 +1624,185 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
         {/* Resumo Compacto */}
         <div className="flex flex-wrap justify-between gap-2 bg-slate-50 border border-slate-300 rounded px-3 py-1.5 mb-3 text-[9.5px] font-bold uppercase text-slate-700">
+          {printScope !== 'cargos' && (
+            <>
+              <span>
+                Turmas: <strong>{plan.classrooms.length}</strong> ({matutinoClasses.length} Mat / {vespertinoClasses.length} Vesp)
+              </span>
+              <span>
+                Carga Total: <strong>{schoolSummary.totalSchoolHours}h</strong> • Alocadas: <strong>{schoolSummary.totalAllocatedHours}h ({schoolSummary.pctAllocated}%)</strong>
+              </span>
+            </>
+          )}
+          {printScope !== 'aulas' && (
+            <span>
+              Cargos SEDUC: <strong>{staffRolesSummary.totalCodes} códigos</strong> • Vagas: <strong>{staffRolesSummary.totalQuota}</strong> ({staffRolesSummary.totalFilled} lotadas / {staffRolesSummary.totalOpen} abertas)
+            </span>
+          )}
           <span>
-            Turmas: <strong>{plan.classrooms.length}</strong> ({matutinoClasses.length} Mat / {vespertinoClasses.length} Vesp)
-          </span>
-          <span>
-            Carga Total: <strong>{schoolSummary.totalSchoolHours}h</strong> • Alocadas: <strong>{schoolSummary.totalAllocatedHours}h ({schoolSummary.pctAllocated}%)</strong>
-          </span>
-          <span>
-            Residuais Previstos: <strong>{schoolSummary.totalPlannedResiduals}h</strong> • Emissão: {new Date().toLocaleDateString('pt-BR')}
+            Emissão: {new Date().toLocaleDateString('pt-BR')}
           </span>
         </div>
 
-        {/* Matrizes MATUTINO e VESPERTINO */}
-        {renderPrintMatrix('MATUTINO', matutinoClasses)}
-        {renderPrintMatrix('VESPERTINO', vespertinoClasses)}
+        {/* Matrizes MATUTINO e VESPERTINO + Pacotes */}
+        {printScope !== 'cargos' && (
+          <>
+            {renderPrintMatrix('MATUTINO', matutinoClasses)}
+            {renderPrintMatrix('VESPERTINO', vespertinoClasses)}
 
-        {/* Tabela de PACOTES DE AULAS */}
-        <div className="atribuicao-block mt-4">
-          <div className="atribuicao-shift-bar bg-slate-100 border border-slate-400 border-b-0 px-3 py-1 font-black text-[11px] uppercase tracking-widest text-slate-900">
-            Pacotes de Aulas, Professores e Turmas Atribuídas
-          </div>
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="bg-slate-50 text-[9px] font-black uppercase text-slate-800">
-                <th className="border border-slate-400 px-2 py-1 w-44">Disciplina / Pacote</th>
-                <th className="border border-slate-400 px-1.5 py-1 text-center w-14">Meta</th>
-                <th className="border border-slate-400 px-1.5 py-1 text-center w-16">Alocado</th>
-                <th className="border border-slate-400 px-2 py-1 w-40">Professor(a)</th>
-                <th className="border border-slate-400 px-2 py-1">Turmas Atribuídas</th>
-              </tr>
-            </thead>
-            <tbody>
-              {disciplineStats.map(ds => (
-                <React.Fragment key={ds.discipline.id}>
-                  {ds.packages.map(pkg => {
-                    const st = packageStats.get(pkg.id);
-                    const cm = getPackageColorMeta(pkg.color);
-                    const matNames = (st?.classrooms || []).filter(c => c.shift === 'MATUTINO').map(c => c.label);
-                    const vespNames = (st?.classrooms || []).filter(c => c.shift === 'VESPERTINO').map(c => c.label);
-                    const turmasText = [
-                      matNames.length ? `Mat: ${matNames.join(', ')}` : '',
-                      vespNames.length ? `Vesp: ${vespNames.join(', ')}` : ''
-                    ]
-                      .filter(Boolean)
-                      .join(' • ');
+            {/* Tabela de PACOTES DE AULAS */}
+            <div className="atribuicao-block mt-4">
+              <div className="atribuicao-shift-bar bg-slate-100 border border-slate-400 border-b-0 px-3 py-1 font-black text-[11px] uppercase tracking-widest text-slate-900">
+                Pacotes de Aulas, Professores e Turmas Atribuídas
+              </div>
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="bg-slate-50 text-[9px] font-black uppercase text-slate-800">
+                    <th className="border border-slate-400 px-2 py-1 w-44">Disciplina / Pacote</th>
+                    <th className="border border-slate-400 px-1.5 py-1 text-center w-14">Meta</th>
+                    <th className="border border-slate-400 px-1.5 py-1 text-center w-16">Alocado</th>
+                    <th className="border border-slate-400 px-2 py-1 w-40">Professor(a)</th>
+                    <th className="border border-slate-400 px-2 py-1">Turmas Atribuídas</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {disciplineStats.map(ds => (
+                    <React.Fragment key={ds.discipline.id}>
+                      {ds.packages.map(pkg => {
+                        const st = packageStats.get(pkg.id);
+                        const cm = getPackageColorMeta(pkg.color);
+                        const matNames = (st?.classrooms || []).filter(c => c.shift === 'MATUTINO').map(c => c.label);
+                        const vespNames = (st?.classrooms || []).filter(c => c.shift === 'VESPERTINO').map(c => c.label);
+                        const turmasText = [
+                          matNames.length ? `Mat: ${matNames.join(', ')}` : '',
+                          vespNames.length ? `Vesp: ${vespNames.join(', ')}` : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' • ');
 
-                    return (
-                      <tr key={pkg.id} className="text-[9.5px]">
-                        <td
-                          className="border border-slate-300 px-2 py-1 font-bold atribuicao-colored-cell"
-                          style={{ backgroundColor: cm.printBg, '--cell-bg': cm.printBg } as React.CSSProperties}
-                        >
-                          {ds.discipline.name} — {pkg.name}
-                        </td>
-                        <td className="border border-slate-300 px-1.5 py-1 text-center font-black">
-                          {pkg.targetHours}h
-                        </td>
-                        <td className="border border-slate-300 px-1.5 py-1 text-center font-bold">
-                          {st?.allocatedHours || 0}h
-                        </td>
-                        <td className="border border-slate-300 px-2 py-1 font-bold uppercase">
-                          {pkg.teacherName.trim() || 'VAGA ABERTA'}
-                        </td>
-                        <td className="border border-slate-300 px-2 py-1 text-[9px]">
-                          {turmasText || '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {ds.plannedResidualHours > 0 && (
-                    <tr className="text-[9.5px] bg-slate-50/80">
-                      <td className="border border-slate-300 px-2 py-1 font-bold italic text-slate-700">
-                        {ds.discipline.name} — Residuais
+                        return (
+                          <tr key={pkg.id} className="text-[9.5px]">
+                            <td
+                              className="border border-slate-300 px-2 py-1 font-bold atribuicao-colored-cell"
+                              style={{ backgroundColor: cm.printBg, '--cell-bg': cm.printBg } as React.CSSProperties}
+                            >
+                              {ds.discipline.name} — {pkg.name}
+                            </td>
+                            <td className="border border-slate-300 px-1.5 py-1 text-center font-black">
+                              {pkg.targetHours}h
+                            </td>
+                            <td className="border border-slate-300 px-1.5 py-1 text-center font-bold">
+                              {st?.allocatedHours || 0}h
+                            </td>
+                            <td className="border border-slate-300 px-2 py-1 font-bold uppercase">
+                              {pkg.teacherName.trim() || 'VAGA ABERTA'}
+                            </td>
+                            <td className="border border-slate-300 px-2 py-1 text-[9px]">
+                              {turmasText || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {ds.plannedResidualHours > 0 && (
+                        <tr className="text-[9.5px] bg-slate-50/80">
+                          <td className="border border-slate-300 px-2 py-1 font-bold italic text-slate-700">
+                            {ds.discipline.name} — Residuais
+                          </td>
+                          <td className="border border-slate-300 px-1.5 py-1 text-center font-black">
+                            {ds.plannedResidualHours}h
+                          </td>
+                          <td className="border border-slate-300 px-1.5 py-1 text-center text-slate-500">
+                            {ds.unallocatedHours}h livres
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1 text-slate-500 uppercase text-[8.5px]">
+                            Aulas Residuais
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1 text-[9px] text-slate-600">
+                            {ds.freeClassrooms.length > 0
+                              ? ds.freeClassrooms.map(c => `${c.label} (${c.shift.slice(0, 3)})`).join(', ')
+                              : 'Todas as turmas já alocadas'}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+
+        {/* Tabela de QUADRO DE CARGOS & FUNÇÕES (SEDUC-MT) */}
+        {printScope !== 'aulas' && (
+          <div className="atribuicao-block mt-4">
+            <div className="atribuicao-shift-bar bg-slate-100 border border-slate-400 border-b-0 px-3 py-1 font-black text-[11px] uppercase tracking-widest text-slate-900 flex justify-between">
+              <span>Quadro de Cargos & Funções — Códigos SEDUC-MT</span>
+              <span>
+                {staffRolesSummary.totalCodes} cargos • {staffRolesSummary.totalQuota} vagas ({staffRolesSummary.totalFilled} lotadas)
+              </span>
+            </div>
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="bg-slate-50 text-[9px] font-black uppercase text-slate-800">
+                  <th className="border border-slate-400 px-2 py-1 text-center w-16">Código</th>
+                  <th className="border border-slate-400 px-2 py-1 w-36">Cargo</th>
+                  <th className="border border-slate-400 px-2 py-1 w-32">Setor</th>
+                  <th className="border border-slate-400 px-1.5 py-1 text-center w-14">Qtd</th>
+                  <th className="border border-slate-400 px-1.5 py-1 text-center w-14">Lotados</th>
+                  <th className="border border-slate-400 px-2 py-1">Servidores Vinculados</th>
+                </tr>
+              </thead>
+              <tbody>
+                {staffRoles.map(role => {
+                  const filledSlots = (role.slots || []).filter(s => s.staffName.trim());
+                  const catMeta = getStaffRoleCategoryMeta(role.category);
+                  return (
+                    <tr key={role.id} className="text-[9.5px]">
+                      <td className="border border-slate-300 px-2 py-1 text-center font-black font-mono">
+                        {role.code}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 font-black uppercase">
+                        {role.roleName}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 text-[8.5px] font-bold text-slate-600 uppercase">
+                        {catMeta.shortLabel}
                       </td>
                       <td className="border border-slate-300 px-1.5 py-1 text-center font-black">
-                        {ds.plannedResidualHours}h
+                        {role.quantity}
                       </td>
-                      <td className="border border-slate-300 px-1.5 py-1 text-center text-slate-500">
-                        {ds.unallocatedHours}h livres
+                      <td className="border border-slate-300 px-1.5 py-1 text-center font-bold">
+                        {filledSlots.length}/{role.quantity}
                       </td>
-                      <td className="border border-slate-300 px-2 py-1 text-slate-500 uppercase text-[8.5px]">
-                        Aulas Residuais
-                      </td>
-                      <td className="border border-slate-300 px-2 py-1 text-[9px] text-slate-600">
-                        {ds.freeClassrooms.length > 0
-                          ? ds.freeClassrooms.map(c => `${c.label} (${c.shift.slice(0, 3)})`).join(', ')
-                          : 'Todas as turmas já alocadas'}
+                      <td className="border border-slate-300 px-2 py-1 text-[9px]">
+                        {filledSlots.length > 0
+                          ? filledSlots
+                              .map(s => `${s.staffName} (${s.shift.slice(0, 3)}${s.notes ? ` - ${s.notes}` : ''})`)
+                              .join(' • ')
+                          : role.quantity === 0
+                            ? '—'
+                            : 'Vaga(s) em aberto'}
                       </td>
                     </tr>
-                  )}
-                </React.Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  );
+                })}
+                <tr className="bg-slate-100 text-[9.5px] font-black uppercase">
+                  <td className="border border-slate-400 px-2 py-1 text-center" colSpan={3}>
+                    TOTAL GERAL DO QUADRO DE CARGOS
+                  </td>
+                  <td className="border border-slate-400 px-1.5 py-1 text-center">
+                    {staffRolesSummary.totalQuota}
+                  </td>
+                  <td className="border border-slate-400 px-1.5 py-1 text-center">
+                    {staffRolesSummary.totalFilled}
+                  </td>
+                  <td className="border border-slate-400 px-2 py-1 text-[9px]">
+                    {staffRolesSummary.totalOpen} vaga(s) em aberto ({staffRolesSummary.pctFilled}% preenchido)
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {/* Assinaturas */}
         <div className="atribuicao-block mt-8 pt-2">
@@ -1593,6 +2010,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               ['matriz', 'Quadro de Aulas (Matriz)', Grid],
               ['pacotes', `Pacotes & Residuais (${plan.packages.length})`, Layers],
               ['professores', `Visão por Professor (${schoolSummary.uniqueTeachersCount})`, Users],
+              ['cargos', `Quadro de Cargos (${staffRolesSummary.totalQuota})`, Briefcase],
               ['estrutura', 'Turmas & Disciplinas', Settings2]
             ] as const).map(([key, label, Icon]) => (
               <button
@@ -2224,7 +2642,616 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         )}
 
         {/* ================================================================= */}
-        {/* SUB-ABA 4: ESTRUTURA (TURMAS, DISCIPLINAS & RESET)                */}
+        {/* SUB-ABA 4: QUADRO DE CARGOS & FUNÇÕES (CÓDIGOS SEDUC-MT)          */}
+        {/* ================================================================= */}
+        {subTab === 'cargos' && (
+          <div className="space-y-5">
+            {/* Datalist global com todos os servidores ativos do RH */}
+            <datalist id="rh-staff-roles-list">
+              {staffOptions.map(so => (
+                <option key={so.id} value={so.name}>
+                  {so.jobFunction ? `${so.jobFunction} • ${so.shift || 'INTEGRAL'}` : so.serverType}
+                </option>
+              ))}
+            </datalist>
+
+            {/* KPIs do Quadro de Cargos */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block">
+                  Códigos de Cargo (SEDUC)
+                </span>
+                <div className="text-2xl font-black text-slate-900 mt-1">{staffRolesSummary.totalCodes}</div>
+                <span className="text-[10px] font-bold text-slate-500">5 setores organizados</span>
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-indigo-200/80 shadow-sm">
+                <span className="text-[9px] font-black uppercase tracking-widest text-indigo-500 block">
+                  Total de Vagas Previstas
+                </span>
+                <div className="text-2xl font-black text-indigo-900 mt-1">{staffRolesSummary.totalQuota}</div>
+                <span className="text-[10px] font-bold text-indigo-600">
+                  {staffRolesSummary.pctFilled}% das vagas preenchidas
+                </span>
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-emerald-200/80 shadow-sm">
+                <span className="text-[9px] font-black uppercase tracking-widest text-emerald-600 block">
+                  Servidores Lotados
+                </span>
+                <div className="text-2xl font-black text-emerald-700 mt-1">{staffRolesSummary.totalFilled}</div>
+                <span className="text-[10px] font-bold text-emerald-600">Vinculados ao quadro</span>
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-amber-200/80 shadow-sm">
+                <span className="text-[9px] font-black uppercase tracking-widest text-amber-600 block">
+                  Vagas em Aberto
+                </span>
+                <div className="text-2xl font-black text-amber-800 mt-1">{staffRolesSummary.totalOpen}</div>
+                <span className="text-[10px] font-bold text-amber-700">Aguardando lotação / DRE</span>
+              </div>
+            </div>
+
+            {/* Barra de Ferramentas & Filtros */}
+            <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-sm space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Buscar código, cargo ou servidor..."
+                      value={roleSearch}
+                      onChange={e => setRoleSearch(e.target.value)}
+                      className="pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 w-60"
+                    />
+                  </div>
+
+                  <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setRoleViewMode('categorias')}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+                        roleViewMode === 'categorias' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <LayoutGrid size={12} /> Por Setor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRoleViewMode('tabela')}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+                        roleViewMode === 'tabela' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <Table size={12} /> Tabela SEDUC
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAutoSuggestRolesFromRH}
+                    className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                    title="Preencher automaticamente vagas em aberto cruzando com os servidores ativos do RH"
+                  >
+                    <Sparkles size={13} /> Puxar Sugestões do RH
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrintScope('cargos');
+                      setIsPreviewOpen(true);
+                    }}
+                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                  >
+                    <Printer size={13} /> Imprimir Cargos A4
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsAddRoleOpen(v => !v)}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
+                  >
+                    <Plus size={13} /> Novo Cargo
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRestoreDefaultStaffRoles}
+                    className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all"
+                    title="Restaurar os 18 cargos oficiais SEDUC-MT"
+                  >
+                    <RotateCcw size={12} /> Padrão SEDUC
+                  </button>
+                </div>
+              </div>
+
+              {/* Chips de filtro por Setor */}
+              <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setRoleCategoryFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
+                    roleCategoryFilter === 'ALL'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Todos os Setores ({staffRolesSummary.totalQuota} vagas)
+                </button>
+                {STAFF_ROLE_CATEGORIES.map(cat => {
+                  const st = staffRolesSummary.byCategory[cat.id];
+                  const active = roleCategoryFilter === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setRoleCategoryFilter(cat.id)}
+                      className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                      }`}
+                    >
+                      {cat.shortLabel} ({st.filled}/{st.quota})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Formulário inline "+ Novo Cargo" */}
+              {isAddRoleOpen && (
+                <form
+                  onSubmit={handleAddStaffRole}
+                  className="mt-3 p-4 bg-indigo-50/60 border border-indigo-200 rounded-2xl grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+                >
+                  <div className="sm:col-span-2">
+                    <label className="text-[9px] font-black uppercase text-indigo-800 block mb-1">Código *</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 11500"
+                      value={newRoleCode}
+                      onChange={e => setNewRoleCode(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-black font-mono"
+                      required
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="text-[9px] font-black uppercase text-indigo-800 block mb-1">Sigla Cargo *</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: PSICÓLOGO"
+                      value={newRoleName}
+                      onChange={e => setNewRoleName(e.target.value.toUpperCase())}
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-black uppercase"
+                      required
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="text-[9px] font-black uppercase text-indigo-800 block mb-1">Descrição</label>
+                    <input
+                      type="text"
+                      placeholder="Descrição completa da função"
+                      value={newRoleFullTitle}
+                      onChange={e => setNewRoleFullTitle(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-semibold"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="text-[9px] font-black uppercase text-indigo-800 block mb-1">Setor</label>
+                    <select
+                      value={newRoleCategory}
+                      onChange={e => setNewRoleCategory(e.target.value as StaffRoleCategory)}
+                      className="w-full px-2.5 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-bold"
+                    >
+                      {STAFF_ROLE_CATEGORIES.map(c => (
+                        <option key={c.id} value={c.id}>{c.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-1">
+                    <label className="text-[9px] font-black uppercase text-indigo-800 block mb-1">Qtd</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={newRoleQty}
+                      onChange={e => setNewRoleQty(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-black text-center"
+                    />
+                  </div>
+                  <div className="sm:col-span-1 flex gap-1">
+                    <button
+                      type="submit"
+                      className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center justify-center"
+                      title="Adicionar cargo"
+                    >
+                      <Plus size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddRoleOpen(false)}
+                      className="p-2 bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded-xl"
+                      title="Cancelar"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
+            {/* MODO 1: ORGANIZADO POR SETOR / CATEGORIA */}
+            {roleViewMode === 'categorias' ? (
+              <div className="space-y-5">
+                {STAFF_ROLE_CATEGORIES.filter(
+                  cat => roleCategoryFilter === 'ALL' || roleCategoryFilter === cat.id
+                ).map(cat => {
+                  const catRoles = filteredStaffRoles.filter(r => r.category === cat.id);
+                  if (catRoles.length === 0) return null;
+                  const catQuota = catRoles.reduce((acc, r) => acc + r.quantity, 0);
+                  const catFilled = catRoles.reduce(
+                    (acc, r) => acc + (r.slots || []).filter(s => s.staffName.trim()).length,
+                    0
+                  );
+
+                  return (
+                    <div
+                      key={cat.id}
+                      className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden"
+                    >
+                      <div className={`px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 ${cat.headerClass}`}>
+                        <div className="flex items-center gap-2.5">
+                          <span className={`px-3 py-1 rounded-xl text-[10px] font-black uppercase tracking-widest border ${cat.badgeClass}`}>
+                            {cat.shortLabel}
+                          </span>
+                          <h3 className="text-xs sm:text-sm font-black uppercase tracking-tight">
+                            {cat.label}
+                          </h3>
+                        </div>
+                        <span className="text-[11px] font-black uppercase">
+                          {catRoles.length} cargo(s) • {catFilled}/{catQuota} vagas preenchidas
+                        </span>
+                      </div>
+
+                      <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        {catRoles.map(role => {
+                          const filledCount = (role.slots || []).filter(s => s.staffName.trim()).length;
+                          const isZero = role.quantity === 0;
+                          const isComplete = !isZero && filledCount >= role.quantity;
+
+                          return (
+                            <div
+                              key={role.id}
+                              className={`p-4 rounded-2xl border transition-all space-y-3 ${
+                                isZero
+                                  ? 'bg-slate-50/70 border-slate-200/80'
+                                  : isComplete
+                                    ? 'bg-emerald-50/30 border-emerald-200'
+                                    : 'bg-white border-slate-200 hover:border-indigo-300'
+                              }`}
+                            >
+                              {/* Cabeçalho do Cargo */}
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="px-2 py-0.5 bg-slate-900 text-white rounded-lg text-[10px] font-black font-mono">
+                                      CÓD. {role.code}
+                                    </span>
+                                    <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight">
+                                      {role.roleName}
+                                    </h4>
+                                    {!isZero && (
+                                      <span
+                                        className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase ${
+                                          isComplete
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : 'bg-amber-100 text-amber-800'
+                                        }`}
+                                      >
+                                        {filledCount}/{role.quantity} lotado(s)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                                    {role.fullTitle}
+                                  </p>
+                                </div>
+
+                                {/* Controle de Quantidade (- / input / +) + Excluir */}
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateRoleQuantity(role.id, role.quantity - 1)}
+                                      className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-lg transition-colors"
+                                      title="Diminuir quantidade"
+                                    >
+                                      <Minus size={12} />
+                                    </button>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={30}
+                                      value={role.quantity}
+                                      onChange={e => handleUpdateRoleQuantity(role.id, Number(e.target.value))}
+                                      className="w-9 text-center bg-transparent text-xs font-black text-slate-900 outline-none"
+                                      title="Quantidade prevista de vagas"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateRoleQuantity(role.id, role.quantity + 1)}
+                                      className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-white rounded-lg transition-colors"
+                                      title="Aumentar quantidade"
+                                    >
+                                      <Plus size={12} />
+                                    </button>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteStaffRole(role)}
+                                    className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                    title="Remover cargo"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Vagas / Slots do Cargo */}
+                              {role.quantity === 0 ? (
+                                <div className="px-3 py-2 bg-white border border-dashed border-slate-200 rounded-xl text-[11px] text-slate-400 font-semibold flex items-center justify-between">
+                                  <span>Sem vaga prevista (Quantidade = 0)</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateRoleQuantity(role.id, 1)}
+                                    className="text-[10px] font-black uppercase text-indigo-600 hover:underline"
+                                  >
+                                    + Abrir 1 vaga
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="space-y-2">
+                                  {(role.slots || []).map((slot, sIdx) => (
+                                    <div
+                                      key={slot.id}
+                                      className="p-2.5 bg-slate-50/90 border border-slate-200/80 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                                    >
+                                      <div className="sm:col-span-6">
+                                        <div className="flex items-center gap-1.5 mb-0.5">
+                                          <span className="text-[9px] font-black uppercase text-slate-400">
+                                            Vaga {sIdx + 1}
+                                          </span>
+                                          {!slot.staffName.trim() && (
+                                            <span className="text-[8px] font-black uppercase px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded">
+                                              Aberta
+                                            </span>
+                                          )}
+                                        </div>
+                                        <input
+                                          type="text"
+                                          list="rh-staff-roles-list"
+                                          placeholder="Selecionar ou digitar servidor..."
+                                          value={slot.staffName}
+                                          onChange={e =>
+                                            handleUpdateRoleSlot(role.id, slot.id, { staffName: e.target.value })
+                                          }
+                                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500/20"
+                                        />
+                                      </div>
+
+                                      <div className="sm:col-span-3">
+                                        <span className="text-[9px] font-black uppercase text-slate-400 block mb-0.5">
+                                          Turno
+                                        </span>
+                                        <select
+                                          value={slot.shift}
+                                          onChange={e =>
+                                            handleUpdateRoleSlot(role.id, slot.id, {
+                                              shift: e.target.value as AssignmentShift | 'INTEGRAL'
+                                            })
+                                          }
+                                          className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-black uppercase text-slate-700 outline-none"
+                                        >
+                                          <option value="INTEGRAL">Integral</option>
+                                          <option value="MATUTINO">Matutino</option>
+                                          <option value="VESPERTINO">Vespertino</option>
+                                        </select>
+                                      </div>
+
+                                      <div className="sm:col-span-3">
+                                        <span className="text-[9px] font-black uppercase text-slate-400 block mb-0.5">
+                                          Vínculo
+                                        </span>
+                                        <select
+                                          value={slot.bondType}
+                                          onChange={e =>
+                                            handleUpdateRoleSlot(role.id, slot.id, {
+                                              bondType: e.target.value as TeacherBondType
+                                            })
+                                          }
+                                          className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-black uppercase text-slate-700 outline-none"
+                                        >
+                                          <option value="EFETIVO">Efetivo</option>
+                                          <option value="CONTRATO">Contrato</option>
+                                          <option value="A_DEFINIR">A Definir</option>
+                                        </select>
+                                      </div>
+
+                                      {slot.staffName.trim() && (
+                                        <div className="sm:col-span-12">
+                                          <input
+                                            type="text"
+                                            placeholder="Observação opcional (ex: afastamento, turno específico, setor de readequação...)"
+                                            value={slot.notes || ''}
+                                            onChange={e =>
+                                              handleUpdateRoleSlot(role.id, slot.id, { notes: e.target.value })
+                                            }
+                                            className="w-full px-2.5 py-1 bg-white/80 border border-slate-200/70 rounded-lg text-[11px] font-medium text-slate-600 outline-none"
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* MODO 2: TABELA OFICIAL NA ORDEM SEDUC (CÓDIGO | CARGO | QUANTIDADE) */
+              <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-800">
+                    Tabela Oficial SEDUC-MT — Ordem dos Códigos ({filteredStaffRoles.length} cargos)
+                  </span>
+                  <span className="text-xs font-black text-indigo-700">
+                    Total: {filteredStaffRoles.reduce((a, r) => a + r.quantity, 0)} vagas
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[760px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                        <th className="py-3 pl-5 pr-3 w-24 text-center">Código</th>
+                        <th className="py-3 px-3 w-44">Cargo</th>
+                        <th className="py-3 px-3 w-40">Setor</th>
+                        <th className="py-3 px-3 w-32 text-center">Quantidade</th>
+                        <th className="py-3 px-3 w-24 text-center">Status</th>
+                        <th className="py-3 pl-3 pr-5">Servidores Lotados</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredStaffRoles.map(role => {
+                        const catMeta = getStaffRoleCategoryMeta(role.category);
+                        const filledSlots = (role.slots || []).filter(s => s.staffName.trim());
+                        return (
+                          <tr key={role.id} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="py-3 pl-5 pr-3 text-center font-mono font-black text-xs text-slate-900">
+                              {role.code}
+                            </td>
+                            <td className="py-3 px-3">
+                              <div className="text-xs font-black text-slate-900 uppercase">{role.roleName}</div>
+                              <div className="text-[10px] font-semibold text-slate-400">{role.fullTitle}</div>
+                            </td>
+                            <td className="py-3 px-3">
+                              <select
+                                value={role.category}
+                                onChange={e =>
+                                  handleUpdateRoleMeta(role.id, { category: e.target.value as StaffRoleCategory })
+                                }
+                                className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase border outline-none ${catMeta.badgeClass}`}
+                              >
+                                {STAFF_ROLE_CATEGORIES.map(c => (
+                                  <option key={c.id} value={c.id}>{c.shortLabel}</option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateRoleQuantity(role.id, role.quantity - 1)}
+                                  className="p-1 text-slate-600 hover:bg-white rounded-lg"
+                                >
+                                  <Minus size={11} />
+                                </button>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={30}
+                                  value={role.quantity}
+                                  onChange={e => handleUpdateRoleQuantity(role.id, Number(e.target.value))}
+                                  className="w-9 text-center bg-transparent text-xs font-black text-slate-900 outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateRoleQuantity(role.id, role.quantity + 1)}
+                                  className="p-1 text-slate-600 hover:bg-white rounded-lg"
+                                >
+                                  <Plus size={11} />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase ${
+                                  role.quantity === 0
+                                    ? 'bg-slate-100 text-slate-400'
+                                    : filledSlots.length >= role.quantity
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {filledSlots.length}/{role.quantity}
+                              </span>
+                            </td>
+                            <td className="py-3 pl-3 pr-5">
+                              {role.quantity === 0 ? (
+                                <span className="text-[11px] text-slate-400 italic">Sem vaga prevista</span>
+                              ) : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(role.slots || []).map((slot, idx) => (
+                                    <input
+                                      key={slot.id}
+                                      type="text"
+                                      list="rh-staff-roles-list"
+                                      placeholder={`Vaga ${idx + 1}...`}
+                                      value={slot.staffName}
+                                      onChange={e =>
+                                        handleUpdateRoleSlot(role.id, slot.id, { staffName: e.target.value })
+                                      }
+                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold outline-none w-44 ${
+                                        slot.staffName.trim()
+                                          ? 'bg-emerald-50/50 border-emerald-200 text-slate-900'
+                                          : 'bg-slate-50 border-dashed border-slate-300 text-slate-600'
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-slate-50 border-t-2 border-slate-200 text-xs font-black uppercase text-slate-900">
+                        <td className="py-3 pl-5 pr-3 text-center" colSpan={3}>
+                          Total Geral
+                        </td>
+                        <td className="py-3 px-3 text-center text-indigo-700 text-sm">
+                          {filteredStaffRoles.reduce((a, r) => a + r.quantity, 0)}
+                        </td>
+                        <td className="py-3 px-3 text-center text-emerald-700">
+                          {filteredStaffRoles.reduce((a, r) => a + (r.slots || []).filter(s => s.staffName.trim()).length, 0)}
+                        </td>
+                        <td className="py-3 pl-3 pr-5 text-[11px] text-slate-500">
+                          {filteredStaffRoles.reduce(
+                            (a, r) => a + Math.max(0, r.quantity - (r.slots || []).filter(s => s.staffName.trim()).length),
+                            0
+                          )}{' '}
+                          vaga(s) em aberto
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* SUB-ABA 5: ESTRUTURA (TURMAS, DISCIPLINAS & RESET)                */}
         {/* ================================================================= */}
         {subTab === 'estrutura' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2401,7 +3428,25 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center bg-white/10 p-1 rounded-xl border border-white/10">
+                  {([
+                    ['tudo', 'Tudo'],
+                    ['aulas', 'Só Aulas'],
+                    ['cargos', 'Só Cargos']
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setPrintScope(key)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                        printScope === key ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={() => window.print()}
