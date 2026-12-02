@@ -202,6 +202,7 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
   // Compute next sequential number for current year
   const nextSequenceInfo = useMemo(() => {
     const maxNum = atas.reduce((max, a) => {
+      if (/PAS/i.test(a.formatted_number || '')) return max;
       let num = a.number || 0;
       if (!num && a.formatted_number) {
         const match = a.formatted_number.match(/^(\d+)/);
@@ -256,7 +257,7 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
         const { data: fallbackData, error: fallbackErr } = await supabase
           .from('civic_documents')
           .select('*')
-          .eq('template', 'official_ata');
+          .in('template', ['official_ata', 'official_school_ata']);
 
         if (!fallbackErr && fallbackData && fallbackData.length > 0) {
           dbAtas = fallbackData.map((d: any) => ({
@@ -327,6 +328,12 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
     dbAtas.forEach(a => map.set(a.id, a));
 
     const mergedList = Array.from(map.values()).sort((a, b) => {
+      const dateB = String(b.meeting_date || '').split('T')[0];
+      const dateA = String(a.meeting_date || '').split('T')[0];
+      if (dateB !== dateA) return dateB.localeCompare(dateA);
+      const createdB = String(b.created_at || '');
+      const createdA = String(a.created_at || '');
+      if (createdB !== createdA) return createdB.localeCompare(createdA);
       if (b.year !== a.year) return b.year - a.year;
       return (b.number || 0) - (a.number || 0);
     });
@@ -753,6 +760,12 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
         const updatedList = atas
           .map(a => (a.id === editingAta.id ? updatedAta : a))
           .sort((a, b) => {
+            const dateB = String(b.meeting_date || '').split('T')[0];
+            const dateA = String(a.meeting_date || '').split('T')[0];
+            if (dateB !== dateA) return dateB.localeCompare(dateA);
+            const createdB = String(b.created_at || '');
+            const createdA = String(a.created_at || '');
+            if (createdB !== createdA) return createdB.localeCompare(createdA);
             if (b.year !== a.year) return b.year - a.year;
             return (b.number || 0) - (a.number || 0);
           });
@@ -1068,6 +1081,11 @@ const OfficialAtasManager: React.FC<OfficialAtasManagerProps> = ({ moduleSource,
                         <span className="font-mono text-[11px] font-black text-blue-700 bg-blue-50 px-3 py-1.5 rounded-xl border border-blue-100 block max-w-max">
                           ATA Nº {ata.formatted_number}
                         </span>
+                        {(/PAS/i.test(ata.formatted_number || '') || /ATRIBUI[ÇC][ÃA]O/i.test(ata.pauta_assunto || '')) && (
+                          <span className="mt-1 px-2 py-0.5 text-[8px] font-black rounded-md border uppercase bg-emerald-50 text-emerald-700 border-emerald-200 inline-block">
+                            Atribuição PAS
+                          </span>
+                        )}
                       </td>
 
                       <td className="p-4 whitespace-nowrap">

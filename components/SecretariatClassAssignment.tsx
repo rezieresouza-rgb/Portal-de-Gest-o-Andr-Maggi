@@ -53,6 +53,8 @@ import {
   createDefaultAssignmentPlan
 } from '../constants/atribuicao2027Seed';
 import AssignmentAtaPanel, {
+  ArchivedAssignmentAta,
+  ArchivedAssignmentAtaDocument,
   AssignmentAtaDocument,
   buildAssignmentAtaContent
 } from './AssignmentAtaPanel';
@@ -122,6 +124,13 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   // Pré-visualização A4
   const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
   const [printScope, setPrintScope] = useState<'tudo' | 'aulas' | 'cargos' | 'ata'>('tudo');
+  const [printingArchivedAta, setPrintingArchivedAta] = useState<ArchivedAssignmentAta | null>(null);
+
+  useEffect(() => {
+    const handleAfterPrint = () => setPrintingArchivedAta(null);
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => window.removeEventListener('afterprint', handleAfterPrint);
+  }, []);
 
   // Estados da sub-aba Quadro de Cargos (SEDUC-MT)
   const [roleCategoryFilter, setRoleCategoryFilter] = useState<'ALL' | StaffRoleCategory>('ALL');
@@ -854,6 +863,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   const handlePrintAta = () => {
+    setPrintingArchivedAta(null);
+    setPrintScope('ata');
+    setTimeout(() => {
+      window.print();
+    }, 180);
+  };
+
+  const handlePrintArchivedAta = (archivedAta: ArchivedAssignmentAta) => {
+    setPrintingArchivedAta(archivedAta);
     setPrintScope('ata');
     setTimeout(() => {
       window.print();
@@ -1960,6 +1978,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setPrintingArchivedAta(null);
                   if (subTab === 'ata') {
                     handlePrintAta();
                   } else {
@@ -3347,6 +3366,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             onUpdateRoleSlot={handleUpdateRoleSlot}
             onUpdatePackage={handleUpdatePackage}
             onPrintAta={handlePrintAta}
+            onPrintArchivedAta={handlePrintArchivedAta}
+            onSavePlanToCloud={handleSaveCloud}
           />
         )}
 
@@ -3592,7 +3613,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       {/* ÁREA EXCLUSIVA DE IMPRESSÃO A4                                    */}
       {/* ================================================================= */}
       <div className="hidden print:block">
-        {printScope === 'ata' ? (
+        {printingArchivedAta ? (
+          <ArchivedAssignmentAtaDocument ata={printingArchivedAta} />
+        ) : printScope === 'ata' ? (
           <AssignmentAtaDocument
             plan={plan}
             activeYear={activeYear}

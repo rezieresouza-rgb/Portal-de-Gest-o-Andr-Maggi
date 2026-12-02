@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FileText,
   Printer,
@@ -12,7 +12,15 @@ import {
   Briefcase,
   Layers,
   Award,
-  Edit3
+  Edit3,
+  Eye,
+  Trash2,
+  RefreshCw,
+  X,
+  Calendar,
+  Clock,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import {
@@ -753,6 +761,147 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
   );
 };
 
+export interface ArchivedAssignmentAta {
+  id: string;
+  number: number;
+  year: number;
+  formatted_number: string;
+  module_source: string;
+  category: string;
+  pauta_assunto: string;
+  meeting_date: string;
+  meeting_time_start: string;
+  meeting_time_end: string;
+  location: string;
+  participants: Array<{ name: string; role?: string; cpf?: string; registration?: string }>;
+  objectives: string;
+  content_deliberations: string;
+  forwarding_actions: string;
+  signatory_name: string;
+  signatory_role: string;
+  signatories: Array<{ name: string; role?: string; cpf?: string; registration?: string }>;
+  created_at: string;
+}
+
+const isPasAssignmentAtaRecord = (a: Partial<ArchivedAssignmentAta>): boolean => {
+  const num = String(a.formatted_number || '');
+  const pauta = String(a.pauta_assunto || '');
+  const obj = String(a.objectives || '');
+  return /PAS/i.test(num) || /ATRIBUI[ÇC][ÃA]O/i.test(pauta) || /ATRIBUI[ÇC][ÃA]O/i.test(obj);
+};
+
+// =========================================================================
+// DOCUMENTO OFICIAL A4 DE UMA ATA ARQUIVADA (VISUALIZAÇÃO & REIMPRESSÃO)
+// =========================================================================
+export const ArchivedAssignmentAtaDocument: React.FC<{ ata: ArchivedAssignmentAta }> = ({ ata }) => {
+  const paragraphs = String(ata.content_deliberations || '')
+    .split(/\n{2,}/)
+    .map(p => p.trim())
+    .filter(Boolean);
+
+  return (
+    <div
+      className="atribuicao-ata-print-root bg-white text-black flex flex-col justify-between min-h-[268mm]"
+      style={{ fontFamily: 'Times New Roman, Georgia, serif', color: '#000000' }}
+    >
+      <div className="flex-1 flex flex-col justify-start">
+        {/* CABEÇALHO OFICIAL PADRÃO DOS OFÍCIOS E ATAS DO SISTEMA */}
+        <div className="flex items-center justify-between border-b-2 border-black pb-3 mb-5">
+          <img
+            src="/brasao_mt.png"
+            alt="Brasão do Estado de Mato Grosso"
+            className="h-20 w-auto object-contain shrink-0 max-h-[84px]"
+            onError={e => (e.currentTarget.src = '/SEDUC 2.jpg')}
+          />
+          <div className="text-center flex-1 mx-2 space-y-0.5" style={{ fontFamily: 'Arial, sans-serif' }}>
+            <h1 className="text-[11px] font-bold uppercase text-black leading-tight">
+              Governo do Estado de Mato Grosso
+            </h1>
+            <h2 className="text-[10px] font-bold uppercase text-black leading-tight">
+              Secretaria de Estado de Educação
+            </h2>
+            <h3 className="text-[10px] font-bold uppercase text-black leading-tight">
+              Secretaria Adjunta de Gestão Regional
+            </h3>
+            <h4 className="text-[9px] font-bold uppercase text-black leading-tight">
+              Superintendência de Gestão das Diretorias Regionais
+            </h4>
+            <h5 className="text-[9px] font-bold uppercase text-black leading-tight">
+              Diretoria Regional de Educação de Sinop
+            </h5>
+            <h6 className="text-[11px] font-black uppercase text-black leading-tight pt-0.5">
+              Escola Estadual Cívico-Militar André Antônio Maggi
+            </h6>
+          </div>
+          <img
+            src="/logo-escola-oficial.png"
+            alt="Escola Cívico-Militar"
+            className="h-24 w-auto object-contain shrink-0 max-h-[96px]"
+            onError={e => (e.currentTarget.src = '/logo-escola.png')}
+          />
+        </div>
+
+        {/* TÍTULO CENTRALIZADO DA ATA */}
+        <div className="text-center mb-5 space-y-1.5">
+          <p className="text-[13.5px] font-bold uppercase tracking-wide text-black">
+            ATA Nº {ata.formatted_number}
+          </p>
+          <p className="text-[13px] font-bold uppercase tracking-wide text-black">
+            {ata.pauta_assunto}
+          </p>
+        </div>
+
+        {/* CORPO DA ATA ARQUIVADA */}
+        <div className="text-[13.5px] leading-[1.65] text-justify text-black space-y-3">
+          {paragraphs.map((block, idx) => (
+            <div key={idx} className="space-y-1.5">
+              {block.split('\n').map((line, lIdx) => {
+                const isGroupHeading = idx > 0 && lIdx === 0 && line.trim().endsWith(':');
+                return (
+                  <p
+                    key={lIdx}
+                    className={isGroupHeading ? 'font-bold text-[13px] pt-1' : 'leading-[1.6]'}
+                  >
+                    {line}
+                  </p>
+                );
+              })}
+            </div>
+          ))}
+
+          {ata.forwarding_actions?.trim() && (
+            <p className="pt-4">{ata.forwarding_actions.trim()}</p>
+          )}
+        </div>
+
+        {/* LINHAS DE ASSINATURA */}
+        <div className="mt-8 space-y-7 pt-5">
+          {Array.from({ length: Math.max(6, Math.min(12, (ata.participants?.length || 6))) }).map((_, i) => (
+            <div key={i} className="border-b border-black w-full h-3" />
+          ))}
+        </div>
+      </div>
+
+      {/* RODAPÉ OFICIAL PADRÃO DOS OFÍCIOS E ATAS DO SISTEMA */}
+      <div
+        className="ata-print-footer mt-10 pt-3 border-t border-black/40 grid grid-cols-2 gap-4 text-[8.5px] leading-tight text-black"
+        style={{ color: '#000000', fontFamily: 'Arial, sans-serif' }}
+      >
+        <div className="text-left space-y-0.5">
+          <p>Rua Engenheiro Edgar Prado Arze, Quadra 01, Lote 05, Setor A, Centro Político Administrativo,</p>
+          <p>CEP: 78049-906 – Cuiabá-MT Fone (65) 3613-6300</p>
+          <p>Site: www.seduc.mt.gov.br</p>
+        </div>
+        <div className="text-left space-y-0.5 pl-6">
+          <p>Rua Borba Gato, nº 80, Bairro Torre</p>
+          <p>CEP: 78500-000 – Colíder-MT Fones +55 (66) 99682-7608</p>
+          <p>Email: escola.158330@edu.mt.gov.br</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // =========================================================================
 // PAINEL INTERATIVO DA SUB-ABA "ATA DE ATRIBUIÇÃO"
 // =========================================================================
@@ -768,6 +917,8 @@ interface AssignmentAtaPanelProps {
   onUpdateRoleSlot: (roleId: string, slotId: string, patch: Partial<StaffRoleSlot>) => void;
   onUpdatePackage: (pkgId: string, patch: Partial<AssignmentPackage>) => void;
   onPrintAta: () => void;
+  onPrintArchivedAta?: (ata: ArchivedAssignmentAta) => void;
+  onSavePlanToCloud?: () => Promise<void> | void;
 }
 
 const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
@@ -781,12 +932,175 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
   onUpdateAtaConfig,
   onUpdateRoleSlot,
   onUpdatePackage,
-  onPrintAta
+  onPrintAta,
+  onPrintArchivedAta,
+  onSavePlanToCloud
 }) => {
   const [copied, setCopied] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
   const [archiveSuccess, setArchiveSuccess] = useState<string | null>(null);
   const [showQuickPointsEditor, setShowQuickPointsEditor] = useState(false);
+
+  // Histórico de Atas de Atribuição (PAS) arquivadas no Livro de Atas
+  const [archivedAtas, setArchivedAtas] = useState<ArchivedAssignmentAta[]>([]);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [showArchivedPanel, setShowArchivedPanel] = useState(true);
+  const [viewingArchivedAta, setViewingArchivedAta] = useState<ArchivedAssignmentAta | null>(null);
+  const [copiedArchivedId, setCopiedArchivedId] = useState<string | null>(null);
+  const [deletingArchivedId, setDeletingArchivedId] = useState<string | null>(null);
+
+  const loadArchivedAtas = useCallback(async () => {
+    setLoadingArchived(true);
+    try {
+      const merged = new Map<string, ArchivedAssignmentAta>();
+
+      // 1. Leitura local (fallback imediato)
+      try {
+        const localRaw = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
+        if (Array.isArray(localRaw)) {
+          localRaw.forEach((item: any) => {
+            if (item?.id && isPasAssignmentAtaRecord(item)) {
+              merged.set(item.id, {
+                ...item,
+                participants: Array.isArray(item.participants) ? item.participants : [],
+                signatories: Array.isArray(item.signatories) ? item.signatories : []
+              });
+            }
+          });
+        }
+      } catch {}
+
+      // 2. Tabela principal school_atas no Supabase
+      const { data: primaryData, error: primaryErr } = await supabase
+        .from('school_atas')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!primaryErr && Array.isArray(primaryData)) {
+        primaryData.forEach((d: any) => {
+          if (!d?.id || !isPasAssignmentAtaRecord(d)) return;
+          merged.set(d.id, {
+            ...d,
+            participants: Array.isArray(d.participants)
+              ? d.participants
+              : typeof d.participants === 'string'
+                ? JSON.parse(d.participants || '[]')
+                : [],
+            signatories: Array.isArray(d.signatories)
+              ? d.signatories
+              : typeof d.signatories === 'string'
+                ? JSON.parse(d.signatories || '[]')
+                : []
+          });
+        });
+      }
+
+      // 3. Espelho civic_documents (official_ata e legado official_school_ata)
+      try {
+        const { data: mirrorData, error: mirrorErr } = await supabase
+          .from('civic_documents')
+          .select('id, template, date, student_name, student_class, content')
+          .in('template', ['official_ata', 'official_school_ata']);
+
+        if (!mirrorErr && Array.isArray(mirrorData)) {
+          mirrorData.forEach((d: any) => {
+            const c = d.content || {};
+            const normalized: ArchivedAssignmentAta = {
+              id: d.id,
+              number: c.number || 1,
+              year: c.year || new Date().getFullYear(),
+              formatted_number: c.formatted_number || String(d.student_name || '').replace(/^ATA\s+/i, ''),
+              module_source: c.module_source || d.student_class || 'SECRETARIA',
+              category: c.category || 'GESTAO_ALINHAMENTO',
+              pauta_assunto: c.pauta_assunto || '',
+              meeting_date: c.meeting_date || String(d.date || '').split('T')[0] || '',
+              meeting_time_start: c.meeting_time_start || '08:00',
+              meeting_time_end: c.meeting_time_end || '08:00',
+              location: c.location || '',
+              participants: Array.isArray(c.participants) ? c.participants : [],
+              objectives: c.objectives || '',
+              content_deliberations: c.content_deliberations || '',
+              forwarding_actions: c.forwarding_actions || '',
+              signatory_name: c.signatory_name || '',
+              signatory_role: c.signatory_role || '',
+              signatories: Array.isArray(c.signatories) ? c.signatories : [],
+              created_at: c.created_at || d.date || new Date().toISOString()
+            };
+            if (isPasAssignmentAtaRecord(normalized) && !merged.has(normalized.id)) {
+              merged.set(normalized.id, normalized);
+            }
+          });
+        }
+      } catch {}
+
+      const list = Array.from(merged.values()).sort((a, b) => {
+        const dtB = String(b.created_at || b.meeting_date || '');
+        const dtA = String(a.created_at || a.meeting_date || '');
+        return dtB.localeCompare(dtA);
+      });
+      setArchivedAtas(list);
+    } catch (err) {
+      console.warn('Erro ao carregar atas de atribuição arquivadas:', err);
+    } finally {
+      setLoadingArchived(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadArchivedAtas();
+  }, [loadArchivedAtas]);
+
+  const handleCopyArchivedAta = async (item: ArchivedAssignmentAta) => {
+    const txt = [
+      `ATA Nº ${item.formatted_number}`,
+      item.pauta_assunto,
+      '',
+      item.content_deliberations,
+      '',
+      item.forwarding_actions
+    ]
+      .filter(s => s !== undefined && s !== null)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(txt);
+      setCopiedArchivedId(item.id);
+      setTimeout(() => setCopiedArchivedId(null), 2200);
+    } catch {
+      alert('Não foi possível copiar o texto automaticamente.');
+    }
+  };
+
+  const handleDeleteArchivedAta = async (item: ArchivedAssignmentAta) => {
+    if (
+      !window.confirm(
+        `Excluir permanentemente a ATA Nº ${item.formatted_number} do Livro de Atas da Secretaria?`
+      )
+    ) {
+      return;
+    }
+    setDeletingArchivedId(item.id);
+    try {
+      await supabase.from('school_atas').delete().eq('id', item.id);
+      await supabase.from('civic_documents').delete().eq('id', item.id);
+      try {
+        const existingLocal = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
+        if (Array.isArray(existingLocal)) {
+          localStorage.setItem(
+            'portal_school_atas_v1',
+            JSON.stringify(existingLocal.filter((a: any) => a?.id !== item.id))
+          );
+        }
+      } catch {}
+      setArchivedAtas(prev => prev.filter(a => a.id !== item.id));
+      if (viewingArchivedAta?.id === item.id) {
+        setViewingArchivedAta(null);
+      }
+    } catch (err: any) {
+      alert('Erro ao excluir a ata: ' + (err?.message || 'Erro desconhecido'));
+    } finally {
+      setDeletingArchivedId(null);
+    }
+  };
 
   const ata = useMemo(
     () => buildAssignmentAtaContent({ plan, activeYear, staffRoles, packageStats, disciplineMap, staffOptions }),
@@ -897,19 +1211,22 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         console.warn('Aviso ao gravar em school_atas:', primaryErr.message);
       }
 
-      // Espelho em civic_documents + localStorage (mesmo padrão do OfficialAtasManager)
+      // Espelho em civic_documents + localStorage (mesmo padrão oficial do OfficialAtasManager)
       try {
-        await supabase.from('civic_documents').upsert([
-          {
-            id: ataId,
-            template: 'official_school_ata',
-            date: record.meeting_date,
-            timestamp: Date.now(),
-            student_name: `ATA ${record.formatted_number}`,
-            student_class: 'SECRETARIA',
-            content: record
-          }
-        ]);
+        await supabase.from('civic_documents').upsert(
+          [
+            {
+              id: ataId,
+              template: 'official_ata',
+              date: record.created_at,
+              timestamp: Date.now(),
+              student_name: safeAtaNumber,
+              student_class: 'SECRETARIA',
+              content: record
+            }
+          ],
+          { onConflict: 'id' }
+        );
       } catch {}
 
       try {
@@ -917,8 +1234,16 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         localStorage.setItem('portal_school_atas_v1', JSON.stringify([record, ...existingLocal]));
       } catch {}
 
-      setArchiveSuccess(`ATA Nº ${safeAtaNumber} registrada no Livro de Atas da Secretaria!`);
-      setTimeout(() => setArchiveSuccess(null), 5000);
+      // Sincroniza também o quadro de atribuição na nuvem para não perder os cargos/aulas preenchidos
+      try {
+        await onSavePlanToCloud?.();
+      } catch {}
+
+      setArchivedAtas(prev => [record, ...prev.filter(a => a.id !== record.id)]);
+      setShowArchivedPanel(true);
+
+      setArchiveSuccess(`ATA Nº ${safeAtaNumber} registrada no Livro de Atas da Secretaria e exibida abaixo em Atas Arquivadas!`);
+      setTimeout(() => setArchiveSuccess(null), 6000);
     } catch (err: any) {
       console.error('Erro ao arquivar ata:', err);
       alert('Erro ao arquivar a Ata no Livro de Atas: ' + (err?.message || 'Erro desconhecido'));
@@ -1396,6 +1721,178 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         )}
       </div>
 
+      {/* PAINEL DE ATAS DE ATRIBUIÇÃO (PAS) ARQUIVADAS */}
+      <div className="bg-white rounded-3xl border border-emerald-200/80 shadow-sm overflow-hidden print:hidden">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => setShowArchivedPanel(v => !v)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setShowArchivedPanel(v => !v);
+            }
+          }}
+          className="px-5 py-3.5 bg-emerald-50/70 border-b border-emerald-100 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-emerald-50 transition-colors"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-emerald-600 text-white rounded-xl shadow-xs">
+              <BookMarked size={15} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="text-xs font-black uppercase tracking-wider text-emerald-950">
+                  Atas de Atribuição Arquivadas (PAS)
+                </h4>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-black uppercase">
+                  {archivedAtas.length} {archivedAtas.length === 1 ? 'salva' : 'salvas'}
+                </span>
+              </div>
+              <p className="text-[11px] font-medium text-emerald-800/80">
+                Espelho em tempo real do Livro de Atas (Secretaria → Registro de Atas), ordenadas da mais recente para a mais antiga.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                loadArchivedAtas();
+              }}
+              disabled={loadingArchived}
+              className="px-2.5 py-1.5 bg-white hover:bg-emerald-100/60 text-emerald-800 border border-emerald-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all disabled:opacity-50"
+              title="Atualizar lista de atas arquivadas"
+            >
+              <RefreshCw size={12} className={loadingArchived ? 'animate-spin' : ''} />
+              Atualizar
+            </button>
+            <span className="p-1.5 text-emerald-700">
+              {showArchivedPanel ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </span>
+          </div>
+        </div>
+
+        {showArchivedPanel && (
+          <div className="p-4">
+            {loadingArchived && archivedAtas.length === 0 ? (
+              <div className="py-6 flex items-center justify-center gap-2 text-xs font-bold text-slate-400">
+                <Loader2 size={16} className="animate-spin text-emerald-600" />
+                Carregando atas de atribuição arquivadas...
+              </div>
+            ) : archivedAtas.length === 0 ? (
+              <div className="py-5 text-center text-xs text-slate-500">
+                Nenhuma ata de atribuição arquivada ainda. Clique em{' '}
+                <strong className="text-emerald-700">Arquivar no Livro de Atas</strong> acima para salvar uma cópia definitiva.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {archivedAtas.map(item => {
+                  const dateFormatted = item.meeting_date
+                    ? new Date(`${item.meeting_date}T12:00:00`).toLocaleDateString('pt-BR')
+                    : '—';
+                  const createdLabel = item.created_at
+                    ? new Date(item.created_at).toLocaleString('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })
+                    : '';
+                  const serverCount = Math.max(0, (item.participants?.length || 1) - 1);
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-3 first:pt-1 last:pb-1 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[11px] font-black">
+                            ATA Nº {item.formatted_number}
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-600 inline-flex items-center gap-1">
+                            <Calendar size={11} className="text-slate-400" /> {dateFormatted}
+                            {item.meeting_time_start ? ` às ${item.meeting_time_start}` : ''}
+                          </span>
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                            <Users size={10} /> {serverCount} servidor(es)
+                          </span>
+                          {createdLabel && (
+                            <span className="text-[10px] font-medium text-slate-400 inline-flex items-center gap-1">
+                              <Clock size={10} /> Salva em {createdLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-black text-slate-800 uppercase truncate">
+                          {item.pauta_assunto}
+                        </p>
+                        <p className="text-[11px] font-medium text-slate-500 truncate">
+                          Lavrada por <strong className="text-slate-700">{item.signatory_name || 'Secretaria Escolar'}</strong>
+                          {item.participants && item.participants.length > 1
+                            ? ` • ${item.participants
+                                .slice(1, 4)
+                                .map(p => p.name)
+                                .join(', ')}${item.participants.length > 4 ? ` (+${item.participants.length - 4})` : ''}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setViewingArchivedAta(item)}
+                          className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all"
+                        >
+                          <Eye size={12} /> Visualizar
+                        </button>
+                        {onPrintArchivedAta && (
+                          <button
+                            type="button"
+                            onClick={() => onPrintArchivedAta(item)}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-black text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all"
+                          >
+                            <Printer size={12} /> Reimprimir A4
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleCopyArchivedAta(item)}
+                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all"
+                          title="Copiar texto da ata arquivada"
+                        >
+                          {copiedArchivedId === item.id ? (
+                            <Check size={12} className="text-emerald-600" />
+                          ) : (
+                            <Copy size={12} />
+                          )}
+                          {copiedArchivedId === item.id ? 'Copiado' : 'Copiar'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteArchivedAta(item)}
+                          disabled={deletingArchivedId === item.id}
+                          className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-xl transition-all disabled:opacity-50"
+                          title="Excluir ata arquivada"
+                        >
+                          {deletingArchivedId === item.id ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* PRÉ-VISUALIZAÇÃO AO VIVO DA FOLHA A4 DA ATA */}
       <div className="bg-slate-200/70 p-4 sm:p-8 rounded-3xl border border-slate-200 overflow-x-auto space-y-3">
         <div className="max-w-[210mm] mx-auto px-4 py-2 bg-white/85 border border-indigo-200/80 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 print:hidden">
@@ -1424,6 +1921,49 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
           />
         </div>
       </div>
+
+      {/* MODAL DE VISUALIZAÇÃO DE ATA ARQUIVADA */}
+      {viewingArchivedAta && (
+        <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-4xl overflow-hidden border border-slate-200 flex flex-col max-h-[92vh]">
+            <div className="px-6 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-widest text-emerald-300">
+                  Ata Arquivada no Livro Oficial da Secretaria
+                </p>
+                <h3 className="text-sm font-black uppercase">
+                  ATA Nº {viewingArchivedAta.formatted_number} — {viewingArchivedAta.pauta_assunto}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                {onPrintArchivedAta && (
+                  <button
+                    type="button"
+                    onClick={() => onPrintArchivedAta(viewingArchivedAta)}
+                    className="px-4 py-2 bg-indigo-500 hover:bg-indigo-400 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5"
+                  >
+                    <Printer size={14} /> Reimprimir A4
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setViewingArchivedAta(null)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
+                  title="Fechar"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 sm:p-8 bg-slate-100 overflow-y-auto custom-scrollbar flex-1">
+              <div className="bg-white shadow-lg border border-slate-200 p-8 sm:p-10 mx-auto max-w-[210mm]">
+                <ArchivedAssignmentAtaDocument ata={viewingArchivedAta} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
