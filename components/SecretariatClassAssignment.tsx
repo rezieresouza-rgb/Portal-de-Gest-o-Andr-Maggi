@@ -59,6 +59,7 @@ import AssignmentAtaPanel, {
   ArchivedAssignmentAta,
   ArchivedAssignmentAtaDocument,
   AssignmentAtaDocument,
+  archiveAssignmentAtaToCloud,
   buildAssignmentAtaContent
 } from './AssignmentAtaPanel';
 
@@ -118,6 +119,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const planVersionRef = useRef<number>(0);
+  const isAutoSavingRef = useRef<boolean>(false);
 
   // Lista de servidores/professores do RH (tabela staff)
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
@@ -286,6 +289,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Helper para atualizar o plano localmente + backup imediato em localStorage
   const mutatePlan = (updater: (prev: ClassAssignmentPlan) => ClassAssignmentPlan) => {
+    planVersionRef.current += 1;
     setPlan(prev => {
       const next = {
         ...updater(prev),
@@ -304,9 +308,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   // Salva o plano no Supabase (tabela dedicada + fallback civic_documents + localStorage)
-  const handleSaveCloud = async () => {
+  const handleSaveCloud = async (silentArg?: boolean | unknown) => {
+    const isSilent = silentArg === true;
+    if (isAutoSavingRef.current) return;
+    isAutoSavingRef.current = true;
+
+    const savingVersion = planVersionRef.current;
     setIsSaving(true);
-    setSaveMessage(null);
+    if (!isSilent) setSaveMessage(null);
+
     const payload: ClassAssignmentPlan = {
       ...plan,
       year: activeYear,
@@ -358,21 +368,37 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         syncedCloud = true;
       }
 
-      setPlan(payload);
-      setHasUnsavedChanges(false);
-      setSaveMessage(
-        syncedCloud
-          ? 'Atribuição salva na nuvem com sucesso!'
-          : 'Salvo localmente (execute o SQL school_class_assignments para sincronização dedicada).'
-      );
-      setTimeout(() => setSaveMessage(null), 4000);
+      // Só limpa a pendência se o usuário não editou nada novo durante o salvamento
+      if (planVersionRef.current === savingVersion) {
+        if (!isSilent) setPlan(payload);
+        if (syncedCloud) setHasUnsavedChanges(false);
+      }
+
+      if (!isSilent) {
+        setSaveMessage(
+          syncedCloud
+            ? 'Atribuição salva na nuvem com sucesso!'
+            : 'Salvo localmente (verifique a conexão para sincronizar na nuvem).'
+        );
+        setTimeout(() => setSaveMessage(null), 4000);
+      }
     } catch (err) {
       console.error('Erro ao salvar atribuição:', err);
-      setSaveMessage('Salvo localmente no navegador.');
+      if (!isSilent) setSaveMessage('Salvo localmente no navegador.');
     } finally {
       setIsSaving(false);
+      isAutoSavingRef.current = false;
     }
   };
+
+  // Auto-save silencioso na nuvem (2,5s após qualquer edição de aulas, cargos, pontuações ou ata)
+  useEffect(() => {
+    if (loading || !hasUnsavedChanges || isSaving) return;
+    const timer = window.setTimeout(() => {
+      handleSaveCloud(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [plan, hasUnsavedChanges, loading, isSaving]);
 
   // =========================================================================
   // CÁLCULOS DERIVADOS (100% EM TEMPO REAL)
@@ -929,9 +955,41 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     }));
   };
 
-  const handlePrintAta = () => {
+  const handlePrintAta = async (opts?: { skipAutoArchive?: boolean }) => {
     setPrintingArchivedAta(null);
     setPrintScope('ata');
+
+    if (!opts?.skipAutoArchive) {
+      try {
+        const preview = buildAssignmentAtaContent({
+          plan,
+          activeYear,
+          staffRoles,
+          packageStats,
+          disciplineMap,
+          staffOptions
+        });
+        if (preview.totalEntriesCount > 0) {
+          const archivePromise = archiveAssignmentAtaToCloud({
+            plan,
+            activeYear,
+            staffRoles,
+            packageStats,
+            disciplineMap,
+            staffOptions,
+            user,
+            onSavePlanToCloud: () => handleSaveCloud(true)
+          });
+          await Promise.race([
+            archivePromise,
+            new Promise<void>(resolve => setTimeout(resolve, 2500))
+          ]);
+        }
+      } catch (err) {
+        console.warn('Falha ao arquivar ata automaticamente antes da impressão:', err);
+      }
+    }
+
     setTimeout(() => {
       window.print();
     }, 180);
@@ -2295,14 +2353,19 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                     setTimeout(() => window.print(), 120);
                   }
                 }}
+                title={
+                  subTab === 'ata'
+                    ? 'Finaliza e arquiva automaticamente a ata na nuvem antes de abrir a impressão A4'
+                    : 'Imprimir quadro em folha A4'
+                }
                 className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
               >
-                <Printer size={14} /> Imprimir A4
+                <Printer size={14} /> {subTab === 'ata' ? 'Finalizar e Imprimir Ata' : 'Imprimir A4'}
               </button>
 
               <button
                 type="button"
-                onClick={handleSaveCloud}
+                onClick={() => handleSaveCloud(false)}
                 disabled={isSaving}
                 className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50 ${
                   hasUnsavedChanges
@@ -2311,7 +2374,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                 }`}
               >
                 {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                {isSaving ? 'Salvando...' : hasUnsavedChanges ? 'Salvar na Nuvem' : 'Salvo'}
+                {isSaving ? 'Salvando...' : hasUnsavedChanges ? 'Salvar na Nuvem' : 'Salvo na Nuvem'}
               </button>
             </div>
           </div>
@@ -4003,7 +4066,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             onUpdatePackage={handleUpdatePackage}
             onPrintAta={handlePrintAta}
             onPrintArchivedAta={handlePrintArchivedAta}
-            onSavePlanToCloud={handleSaveCloud}
+            onSavePlanToCloud={() => handleSaveCloud(true)}
           />
         )}
 
@@ -4207,10 +4270,16 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    if (printScope === 'ata') {
+                      handlePrintAta();
+                    } else {
+                      window.print();
+                    }
+                  }}
                   className="px-4 py-2 bg-indigo-500 hover:bg-indigo-400 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5"
                 >
-                  <Printer size={14} /> Imprimir / Salvar PDF
+                  <Printer size={14} /> {printScope === 'ata' ? 'Finalizar e Imprimir PDF' : 'Imprimir / Salvar PDF'}
                 </button>
                 <button
                   type="button"

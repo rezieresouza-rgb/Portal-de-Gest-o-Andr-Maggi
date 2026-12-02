@@ -1073,6 +1073,183 @@ const isPasAssignmentAtaRecord = (a: Partial<ArchivedAssignmentAta>): boolean =>
   return /PAS/i.test(num) || /ATRIBUI[ÇC][ÃA]O/i.test(pauta) || /ATRIBUI[ÇC][ÃA]O/i.test(obj);
 };
 
+export const computeNextAtaNumber = (current: string, activeYear: number): string => {
+  const clean = String(current || '').trim();
+  const match = clean.match(/^(\d+)(.*)$/);
+  if (match) {
+    const nextNum = parseInt(match[1], 10) + 1;
+    const padLen = Math.max(3, match[1].length);
+    return `${String(nextNum).padStart(padLen, '0')}${match[2]}`;
+  }
+  return `002/${activeYear - 1}/PAS ${activeYear}`;
+};
+
+const normalizeAtaBodyForDedupe = (text?: string): string =>
+  String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+
+export interface ArchiveAtaResult {
+  record: ArchivedAssignmentAta;
+  savedInCloud: boolean;
+  alreadyArchived: boolean;
+  errorDetail?: string;
+}
+
+export const archiveAssignmentAtaToCloud = async (params: {
+  plan: ClassAssignmentPlan;
+  activeYear: number;
+  staffRoles: StaffRoleQuota[];
+  packageStats: Map<string, PackageAllocatedStats>;
+  disciplineMap: Map<string, AssignmentDiscipline>;
+  staffOptions?: AtaStaffDirectoryEntry[];
+  user?: any;
+  existingArchivedAtas?: ArchivedAssignmentAta[];
+  onSavePlanToCloud?: () => Promise<void> | void;
+}): Promise<ArchiveAtaResult> => {
+  const {
+    plan,
+    activeYear,
+    staffRoles,
+    packageStats,
+    disciplineMap,
+    staffOptions = [],
+    user,
+    existingArchivedAtas = [],
+    onSavePlanToCloud
+  } = params;
+
+  const built = buildAssignmentAtaContent({
+    plan,
+    activeYear,
+    staffRoles,
+    packageStats,
+    disciplineMap,
+    staffOptions
+  });
+  const cfg = built.cfg;
+  const safeAtaNumber = cfg.ataNumber.trim() || createDefaultAtaConfig(activeYear).ataNumber;
+  const numMatch = safeAtaNumber.match(/(\d+)/);
+  const seqNum = numMatch ? parseInt(numMatch[1], 10) : 1;
+  const yearNum = new Date(`${cfg.meetingDate}T12:00:00`).getFullYear() || activeYear - 1;
+
+  const participants = [
+    {
+      name: cfg.secretaryName || user?.name || 'Secretaria Escolar',
+      role: cfg.secretaryRole || 'Secretário Escolar'
+    },
+    ...built.participantNames
+  ];
+
+  const fullDeliberations = [
+    built.openingParagraph,
+    built.bodyLinesText,
+    cfg.extraNotes.trim()
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  // Deduplicação inteligente: evita duplicar se já existir ata arquivada com o MESMO número e MESMO texto
+  const targetNumNorm = safeAtaNumber.toUpperCase();
+  const targetBodyNorm = normalizeAtaBodyForDedupe(fullDeliberations);
+
+  let localExisting: ArchivedAssignmentAta[] = [];
+  try {
+    const rawLocal = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
+    if (Array.isArray(rawLocal)) localExisting = rawLocal;
+  } catch {}
+
+  const candidates = [...existingArchivedAtas, ...localExisting];
+  const identicalExisting = candidates.find(
+    a =>
+      a?.id &&
+      String(a.formatted_number || '').trim().toUpperCase() === targetNumNorm &&
+      normalizeAtaBodyForDedupe(a.content_deliberations) === targetBodyNorm
+  );
+
+  const alreadyArchived = Boolean(identicalExisting);
+  const ataId = identicalExisting ? ensureValidAtaUuid(identicalExisting.id) : crypto.randomUUID();
+  const createdAt = identicalExisting?.created_at || new Date().toISOString();
+
+  const record = sanitizeAtaRecordForDb({
+    id: ataId,
+    number: seqNum,
+    year: yearNum,
+    formatted_number: safeAtaNumber,
+    module_source: 'SECRETARIA',
+    category: 'GESTAO_ALINHAMENTO',
+    pauta_assunto: cfg.title,
+    meeting_date: cfg.meetingDate,
+    meeting_time_start: cfg.meetingTime,
+    meeting_time_end: cfg.meetingTime,
+    location: `Escola Estadual Cívico-Militar André Antônio Maggi — ${cfg.schoolAddress}`,
+    participants,
+    objectives: `Processo de Atribuição de Cargos/Aulas — Ano Letivo ${activeYear} (${cfg.normativeRef}).`,
+    content_deliberations: fullDeliberations,
+    forwarding_actions: built.closingParagraph,
+    signatory_name: cfg.secretaryName || user?.name || 'Secretaria Escolar',
+    signatory_role: cfg.secretaryRole || 'Secretário Escolar',
+    signatories: participants,
+    created_at: createdAt
+  });
+
+  const { error: primaryErr } = await supabase
+    .from('school_atas')
+    .upsert([record], { onConflict: 'id' });
+  if (primaryErr) {
+    console.error('Erro ao gravar em school_atas:', primaryErr);
+  }
+
+  let mirrorErr: any = null;
+  try {
+    const resMirror = await supabase.from('civic_documents').upsert(
+      [
+        {
+          id: record.id,
+          template: 'official_ata',
+          date: record.created_at,
+          timestamp: Date.now(),
+          student_name: safeAtaNumber,
+          student_class: 'SECRETARIA',
+          content: record
+        }
+      ],
+      { onConflict: 'id' }
+    );
+    mirrorErr = resMirror.error;
+  } catch (e) {
+    mirrorErr = e;
+  }
+
+  try {
+    const existingLocal = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
+    localStorage.setItem(
+      'portal_school_atas_v1',
+      JSON.stringify([record, ...(Array.isArray(existingLocal) ? existingLocal.filter((a: any) => a?.id !== record.id) : [])])
+    );
+  } catch {}
+
+  try {
+    await onSavePlanToCloud?.();
+  } catch {}
+
+  const savedInCloud = !primaryErr || !mirrorErr;
+  const errorDetail = savedInCloud
+    ? undefined
+    : primaryErr?.message || mirrorErr?.message || 'Falha de conexão com o banco de dados';
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent('portal-pas-ata-archived', {
+        detail: { record, savedInCloud, alreadyArchived }
+      })
+    );
+  } catch {}
+
+  return { record, savedInCloud, alreadyArchived, errorDetail };
+};
+
 // =========================================================================
 // DOCUMENTO OFICIAL A4 DE UMA ATA ARQUIVADA (VISUALIZAÇÃO & REIMPRESSÃO)
 // =========================================================================
@@ -1199,7 +1376,7 @@ interface AssignmentAtaPanelProps {
   onUpdateAtaConfig: (patch: Partial<AssignmentAtaConfig>) => void;
   onUpdateRoleSlot: (roleId: string, slotId: string, patch: Partial<StaffRoleSlot>) => void;
   onUpdatePackage: (pkgId: string, patch: Partial<AssignmentPackage>) => void;
-  onPrintAta: () => void;
+  onPrintAta: (opts?: { skipAutoArchive?: boolean }) => void;
   onPrintArchivedAta?: (ata: ArchivedAssignmentAta) => void;
   onSavePlanToCloud?: () => Promise<void> | void;
 }
@@ -1222,6 +1399,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
   const [copied, setCopied] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
   const [archiveSuccess, setArchiveSuccess] = useState<string | null>(null);
+  const [lastFinalizedNextNumber, setLastFinalizedNextNumber] = useState<string | null>(null);
   const [showQuickPointsEditor, setShowQuickPointsEditor] = useState(false);
 
   // Histórico de Atas de Atribuição (PAS) arquivadas no Livro de Atas
@@ -1385,8 +1563,22 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
       })
       .subscribe();
 
+    const handleLocalArchivedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.record?.id) {
+        const rec = detail.record as ArchivedAssignmentAta;
+        setArchivedAtas(prev => [rec, ...prev.filter(a => a.id !== rec.id)]);
+        if (detail.savedInCloud) {
+          setCloudSyncedIds(prev => new Set(prev).add(rec.id));
+        }
+        setShowArchivedPanel(true);
+      }
+    };
+    window.addEventListener('portal-pas-ata-archived', handleLocalArchivedEvent);
+
     return () => {
       supabase.removeChannel(channel);
+      window.removeEventListener('portal-pas-ata-archived', handleLocalArchivedEvent);
     };
   }, [loadArchivedAtas]);
 
@@ -1504,10 +1696,21 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     }
   };
 
-  // Arquiva oficialmente a Ata no Livro de Atas da Secretaria (tabela school_atas)
-  const handleArchiveToBook = async () => {
+  // Finaliza e arquiva automaticamente a Ata na nuvem (Livro de Atas da Secretaria) + opcionalmente imprime A4
+  const handleFinalizeAndSaveAta = async (options?: { alsoPrint?: boolean }) => {
+    const alsoPrint = Boolean(options?.alsoPrint);
+
     if (ata.totalEntriesCount === 0) {
-      if (!window.confirm('A ata ainda não possui profissionais atribuídos listados. Deseja arquivá-la mesmo assim no Livro de Atas da Secretaria?')) {
+      if (alsoPrint) {
+        // Não suja o Livro de Atas com ata vazia; apenas imprime a prévia
+        onPrintAta({ skipAutoArchive: true });
+        return;
+      }
+      if (
+        !window.confirm(
+          'A ata ainda não possui profissionais atribuídos listados. Deseja finalizar e salvar mesmo assim no Livro de Atas da Secretaria?'
+        )
+      ) {
         return;
       }
     }
@@ -1515,111 +1718,57 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     setIsArchiving(true);
     setArchiveSuccess(null);
     setSyncWarning(null);
-    try {
-      const ataId = crypto.randomUUID();
-      const safeAtaNumber = cfg.ataNumber.trim() || createDefaultAtaConfig(activeYear).ataNumber;
-      const numMatch = safeAtaNumber.match(/(\d+)/);
-      const seqNum = numMatch ? parseInt(numMatch[1], 10) : 1;
-      const yearNum = new Date(`${cfg.meetingDate}T12:00:00`).getFullYear() || activeYear - 1;
+    setLastFinalizedNextNumber(null);
 
-      const participants = [
-        { name: cfg.secretaryName || user?.name || 'Secretaria Escolar', role: cfg.secretaryRole || 'Secretário Escolar' },
-        ...ata.participantNames
-      ];
-
-      const fullDeliberations = [
-        ata.openingParagraph,
-        ata.bodyLinesText,
-        cfg.extraNotes.trim()
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      const record = sanitizeAtaRecordForDb({
-        id: ataId,
-        number: seqNum,
-        year: yearNum,
-        formatted_number: safeAtaNumber,
-        module_source: 'SECRETARIA',
-        category: 'GESTAO_ALINHAMENTO',
-        pauta_assunto: cfg.title,
-        meeting_date: cfg.meetingDate,
-        meeting_time_start: cfg.meetingTime,
-        meeting_time_end: cfg.meetingTime,
-        location: `Escola Estadual Cívico-Militar André Antônio Maggi — ${cfg.schoolAddress}`,
-        participants,
-        objectives: `Processo de Atribuição de Cargos/Aulas — Ano Letivo ${activeYear} (${cfg.normativeRef}).`,
-        content_deliberations: fullDeliberations,
-        forwarding_actions: ata.closingParagraph,
-        signatory_name: cfg.secretaryName || user?.name || 'Secretaria Escolar',
-        signatory_role: cfg.secretaryRole || 'Secretário Escolar',
-        signatories: participants,
-        created_at: new Date().toISOString()
-      });
-
-      const { error: primaryErr } = await supabase
-        .from('school_atas')
-        .upsert([record], { onConflict: 'id' });
-      if (primaryErr) {
-        console.error('Erro ao gravar em school_atas:', primaryErr);
-      }
-
-      // Espelho em civic_documents (mesmo padrão oficial do OfficialAtasManager)
-      let mirrorErr: any = null;
+    const archiveTask = (async () => {
       try {
-        const resMirror = await supabase.from('civic_documents').upsert(
-          [
-            {
-              id: ataId,
-              template: 'official_ata',
-              date: record.created_at,
-              timestamp: Date.now(),
-              student_name: safeAtaNumber,
-              student_class: 'SECRETARIA',
-              content: record
-            }
-          ],
-          { onConflict: 'id' }
-        );
-        mirrorErr = resMirror.error;
-      } catch (e) {
-        mirrorErr = e;
+        const res = await archiveAssignmentAtaToCloud({
+          plan,
+          activeYear,
+          staffRoles,
+          packageStats,
+          disciplineMap,
+          staffOptions,
+          user,
+          existingArchivedAtas: archivedAtas,
+          onSavePlanToCloud
+        });
+
+        const safeAtaNumber = res.record.formatted_number;
+        const suggestedNext = computeNextAtaNumber(safeAtaNumber, activeYear);
+
+        if (res.savedInCloud) {
+          setCloudSyncedIds(prev => new Set(prev).add(res.record.id));
+          setLastFinalizedNextNumber(suggestedNext);
+          setArchiveSuccess(
+            res.alreadyArchived
+              ? `ATA Nº ${safeAtaNumber} já está finalizada e sincronizada na nuvem (visível para todos os perfis)!`
+              : `ATA Nº ${safeAtaNumber} finalizada e salva na nuvem (visível para todos os perfis e no Livro de Atas)!`
+          );
+        } else {
+          setSyncWarning(
+            `Atenção: a ATA Nº ${safeAtaNumber} foi salva apenas neste computador porque houve erro ao enviar para a nuvem (${res.errorDetail || 'Erro de conexão'}). Clique em "Atualizar" no painel abaixo assim que a conexão normalizar para sincronizar com todos os perfis.`
+          );
+        }
+
+        setArchivedAtas(prev => [res.record, ...prev.filter(a => a.id !== res.record.id)]);
+        setShowArchivedPanel(true);
+      } catch (err: any) {
+        console.error('Erro ao finalizar/arquivar ata:', err);
+        if (!alsoPrint) {
+          alert('Erro ao salvar a Ata no Livro de Atas: ' + (err?.message || 'Erro desconhecido'));
+        }
+      } finally {
+        setIsArchiving(false);
       }
+    })();
 
-      try {
-        const existingLocal = JSON.parse(localStorage.getItem('portal_school_atas_v1') || '[]');
-        localStorage.setItem(
-          'portal_school_atas_v1',
-          JSON.stringify([record, ...existingLocal.filter((a: any) => a?.id !== record.id)])
-        );
-      } catch {}
-
-      // Sincroniza também o quadro de atribuição na nuvem para não perder os cargos/aulas preenchidos
-      try {
-        await onSavePlanToCloud?.();
-      } catch {}
-
-      const savedInCloud = !primaryErr || !mirrorErr;
-      if (savedInCloud) {
-        setCloudSyncedIds(prev => new Set(prev).add(record.id));
-        setArchiveSuccess(
-          `ATA Nº ${safeAtaNumber} salva na nuvem (visível para todos os perfis) e no Livro de Atas da Secretaria!`
-        );
-        setTimeout(() => setArchiveSuccess(null), 6000);
-      } else {
-        const errDetail = primaryErr?.message || mirrorErr?.message || 'Falha de conexão com o banco de dados';
-        setSyncWarning(
-          `Atenção: a ATA Nº ${safeAtaNumber} foi salva apenas neste computador porque houve erro ao enviar para a nuvem (${errDetail}). Clique em "Atualizar" no painel abaixo assim que a conexão normalizar para sincronizar com todos os perfis.`
-        );
-      }
-
-      setArchivedAtas(prev => [record, ...prev.filter(a => a.id !== record.id)]);
-      setShowArchivedPanel(true);
-    } catch (err: any) {
-      console.error('Erro ao arquivar ata:', err);
-      alert('Erro ao arquivar a Ata no Livro de Atas: ' + (err?.message || 'Erro desconhecido'));
-    } finally {
-      setIsArchiving(false);
+    if (alsoPrint) {
+      // Aguarda o salvamento (com limite de 2,5s para não travar a impressão caso a internet oscile)
+      await Promise.race([archiveTask, new Promise<void>(resolve => setTimeout(resolve, 2500))]);
+      onPrintAta({ skipAutoArchive: true });
+    } else {
+      await archiveTask;
     }
   };
 
@@ -1778,28 +1927,59 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
             <button
               type="button"
-              onClick={handleArchiveToBook}
+              onClick={() => handleFinalizeAndSaveAta({ alsoPrint: false })}
               disabled={isArchiving}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50"
-              title="Salvar uma cópia oficial desta ata em Secretaria → Registro de Atas"
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50"
+              title="Finaliza a ata, salva automaticamente na nuvem (visível para todos os perfis) e registra no Livro de Atas"
             >
-              {isArchiving ? <Loader2 size={13} className="animate-spin" /> : <BookMarked size={13} />}
-              Arquivar no Livro de Atas
+              {isArchiving ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+              {isArchiving ? 'Salvando Ata...' : 'Finalizar e Salvar Ata'}
             </button>
 
             <button
               type="button"
-              onClick={onPrintAta}
-              className="px-4 py-2 bg-slate-900 hover:bg-black text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-all"
+              onClick={() => handleFinalizeAndSaveAta({ alsoPrint: true })}
+              disabled={isArchiving}
+              className="px-4 py-2 bg-slate-900 hover:bg-black text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50"
+              title="Salva e arquiva automaticamente na nuvem antes de abrir a impressão A4"
             >
-              <Printer size={13} /> Imprimir Ata A4
+              <Printer size={13} /> Finalizar e Imprimir A4
             </button>
           </div>
         </div>
 
         {archiveSuccess && (
-          <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
-            <CheckCircle2 size={15} className="text-emerald-600" /> {archiveSuccess}
+          <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+              {archiveSuccess}
+            </span>
+            <div className="flex items-center gap-2">
+              {lastFinalizedNextNumber && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateAtaConfig({ ataNumber: lastFinalizedNextNumber });
+                    setLastFinalizedNextNumber(null);
+                    setArchiveSuccess(`Numeração avançada para ATA Nº ${lastFinalizedNextNumber}.`);
+                  }}
+                  className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black uppercase tracking-wider transition-all"
+                >
+                  Avançar para Nº {lastFinalizedNextNumber}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveSuccess(null);
+                  setLastFinalizedNextNumber(null);
+                }}
+                className="text-emerald-600 hover:text-emerald-900 p-0.5"
+                title="Fechar aviso"
+              >
+                <X size={14} />
+              </button>
+            </div>
           </div>
         )}
 
@@ -2378,7 +2558,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             ) : archivedAtas.length === 0 ? (
               <div className="py-5 text-center text-xs text-slate-500">
                 Nenhuma ata de atribuição arquivada ainda. Clique em{' '}
-                <strong className="text-emerald-700">Arquivar no Livro de Atas</strong> acima para salvar uma cópia definitiva.
+                <strong className="text-emerald-700">Finalizar e Salvar Ata</strong> (ou imprima a ata) para arquivar automaticamente na nuvem.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -2525,6 +2705,38 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             onUpdateRoleSlot={onUpdateRoleSlot}
             onUpdatePackage={onUpdatePackage}
           />
+        </div>
+
+        {/* RODAPÉ DE FINALIZAÇÃO RÁPIDA (1 CLIQUE APÓS CONFERIR A FOLHA A4) */}
+        <div className="max-w-[210mm] mx-auto px-5 py-4 bg-white border border-emerald-200 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+          <div className="space-y-0.5">
+            <p className="text-xs font-black uppercase tracking-tight text-slate-900 flex items-center gap-1.5">
+              <BookMarked size={14} className="text-emerald-600" />
+              Pronto para finalizar a ATA Nº {cfg.ataNumber || createDefaultAtaConfig(activeYear).ataNumber}?
+            </p>
+            <p className="text-[11px] font-medium text-slate-500">
+              Ao finalizar ou imprimir, a ata já é arquivada automaticamente na nuvem e fica visível para todos os perfis.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleFinalizeAndSaveAta({ alsoPrint: false })}
+              disabled={isArchiving}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50"
+            >
+              {isArchiving ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              {isArchiving ? 'Salvando...' : 'Finalizar e Salvar Ata'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleFinalizeAndSaveAta({ alsoPrint: true })}
+              disabled={isArchiving}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-black text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50"
+            >
+              <Printer size={14} /> Finalizar e Imprimir A4
+            </button>
+          </div>
         </div>
       </div>
 
