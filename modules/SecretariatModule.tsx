@@ -50,7 +50,7 @@ const SecretariatModule: React.FC<SecretariatModuleProps> = ({ user, onExit }) =
     { id: 'attendance_history', label: 'Histórico de Chamadas', icon: ClipboardList },
     { id: 'classes', label: 'Gestão de Turmas', icon: Users },
     { id: 'risk_radar', label: 'Análise de Turmas & Risco', icon: TrendingUp },
-    { id: 'class_assignment', label: 'Atribuição de Aulas', icon: BookOpenCheck },
+    { id: 'class_assignment', label: 'Atribuição de Aulas e Cargos', icon: BookOpenCheck },
     { id: 'staff', label: 'Servidores / RH', icon: Briefcase },
     { id: 'bulletins', label: 'Emissão de Boletins', icon: FileText },
     { id: 'reports', label: 'Relatórios', icon: FileText },

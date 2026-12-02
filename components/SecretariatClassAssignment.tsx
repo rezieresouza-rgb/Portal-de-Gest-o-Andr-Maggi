@@ -1334,7 +1334,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     const wsCargos = XLSX.utils.json_to_sheet(cargosRows);
     XLSX.utils.book_append_sheet(wb, wsCargos, 'Quadro de Cargos');
 
-    XLSX.writeFile(wb, `Atribuicao_Aulas_${activeYear}_EE_Andre_Maggi.xlsx`);
+    XLSX.writeFile(wb, `Atribuicao_Aulas_e_Cargos_${activeYear}_EE_Andre_Maggi.xlsx`);
   };
 
   // =========================================================================
@@ -1865,7 +1865,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             </div>
             <div className="border-t border-slate-900 pt-1">
               <p className="text-[9.5px] font-black uppercase">Secretaria Escolar</p>
-              <p className="text-[8.5px] uppercase text-slate-500">Conferência de Atribuição de Aulas</p>
+              <p className="text-[8.5px] uppercase text-slate-500">Conferência de Atribuição de Aulas e Cargos</p>
             </div>
           </div>
         </div>
@@ -1878,7 +1878,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       <div className="flex flex-col items-center justify-center py-24 gap-3">
         <Loader2 className="animate-spin text-indigo-600" size={36} />
         <p className="text-xs font-black uppercase tracking-widest text-slate-400">
-          Carregando Quadro de Atribuição de Aulas {activeYear}...
+          Carregando Quadro de Atribuição de Aulas e Cargos {activeYear}...
         </p>
       </div>
     );
@@ -1899,7 +1899,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">
-                    Atribuição de Aulas
+                    Atribuição de Aulas e Cargos
                   </h2>
                   <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
                     {[2027, 2026].map(yr => (
@@ -1919,7 +1919,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   </div>
                 </div>
                 <p className="text-xs text-slate-500 font-medium mt-1">
-                  Quadro de aulas por turno, montagem de pacotes docentes, controle automático de aulas residuais e integração com o RH.
+                  Quadro de aulas por turno, pacotes docentes, cargos SEDUC-MT, atas PAS automáticas e integração com o RH.
                 </p>
               </div>
             </div>

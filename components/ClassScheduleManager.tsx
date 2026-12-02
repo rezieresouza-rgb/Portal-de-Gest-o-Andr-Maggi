@@ -605,8 +605,8 @@ const ClassScheduleManager: React.FC = () => {
         'success'
       );
     } catch (err) {
-      console.error('Erro ao importar da Atribuição de Aulas:', err);
-      addToast('Não foi possível importar da Atribuição de Aulas.', 'error');
+      console.error('Erro ao importar da Atribuição de Aulas e Cargos:', err);
+      addToast('Não foi possível importar da Atribuição de Aulas e Cargos.', 'error');
     } finally {
       setImportingAssignment(false);
     }
@@ -770,7 +770,7 @@ const ClassScheduleManager: React.FC = () => {
 
     const activeReqs = shiftRequirements.filter(r => r.weeklyCount > 0);
     if (activeReqs.length === 0) {
-      addToast('Configure as aulas/professores na tabela acima ou importe da Atribuição de Aulas.', 'error');
+      addToast('Configure as aulas/professores na tabela acima ou importe da Atribuição de Aulas e Cargos.', 'error');
       return;
     }
 
@@ -1654,7 +1654,7 @@ const ClassScheduleManager: React.FC = () => {
                     Defina o Professor e a Carga Semanal de Cada Disciplina por Turma
                   </h4>
                   <p className="text-xs text-slate-500 font-medium mt-0.5">
-                    Importe direto da <strong>Atribuição de Aulas</strong> ou escolha os professores abaixo. O gerador distribuirá todas as aulas sem choques.
+                    Importe direto da <strong>Atribuição de Aulas e Cargos</strong> ou escolha os professores abaixo. O gerador distribuirá todas as aulas sem choques.
                   </p>
                 </div>
 
