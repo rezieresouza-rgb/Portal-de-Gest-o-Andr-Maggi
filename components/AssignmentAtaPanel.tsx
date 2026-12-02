@@ -174,8 +174,9 @@ const formatCpfDisplay = (raw?: string): string => {
   const clean = String(raw || '').trim();
   if (!clean) return '';
   const digits = clean.replace(/\D/g, '');
-  if (digits.length === 11) {
-    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+  if (digits.length >= 9 && digits.length <= 11) {
+    const padded = digits.padStart(11, '0');
+    return `${padded.slice(0, 3)}.${padded.slice(3, 6)}.${padded.slice(6, 9)}-${padded.slice(9, 11)}`;
   }
   return clean;
 };
@@ -366,8 +367,11 @@ export const buildAssignmentAtaContent = (params: {
     targetDisciplines.forEach(disc => {
       const discPackages = plan.packages.filter(p => {
         if (p.disciplineId !== disc.id || p.teacherName.trim().length === 0) return false;
+        const stCheck = packageStats.get(p.id);
+        const allocCheck = stCheck?.allocatedHours || 0;
+        const hasOverflowAdditional = !p.isAdditional && p.targetHours > 0 && allocCheck > p.targetHours;
         if (classFilter === 'REGULAR') return !p.isAdditional;
-        if (classFilter === 'ADICIONAL') return !!p.isAdditional;
+        if (classFilter === 'ADICIONAL') return !!p.isAdditional || hasOverflowAdditional;
         return true;
       });
       if (discPackages.length === 0) return;
@@ -390,16 +394,34 @@ export const buildAssignmentAtaContent = (params: {
         const matClasses = (st?.classrooms || []).filter(c => c.shift === 'MATUTINO').map(c => c.label);
         const vespClasses = (st?.classrooms || []).filter(c => c.shift === 'VESPERTINO').map(c => c.label);
         const totalAlloc = st?.allocatedHours || 0;
-        const aulasWord = pkg.isAdditional ? 'aulas adicionais' : 'aulas';
+        const overflowAdditional =
+          !pkg.isAdditional && pkg.targetHours > 0 && totalAlloc > pkg.targetHours
+            ? totalAlloc - pkg.targetHours
+            : 0;
+
+        let hoursDesc = '';
+        if (pkg.isAdditional) {
+          hoursDesc = `${totalAlloc} aulas adicionais de ${disc.name}`;
+        } else if (overflowAdditional > 0) {
+          if (classFilter === 'ADICIONAL') {
+            hoursDesc = `${overflowAdditional} aulas adicionais de ${disc.name}`;
+          } else if (classFilter === 'REGULAR') {
+            hoursDesc = `${pkg.targetHours} aulas regulares de ${disc.name}`;
+          } else {
+            hoursDesc = `${pkg.targetHours} aulas regulares e ${overflowAdditional} aulas adicionais de ${disc.name}`;
+          }
+        } else {
+          hoursDesc = `${totalAlloc} aulas de ${disc.name}`;
+        }
 
         let assignmentPhrase = '';
         if (totalAlloc > 0) {
           if (matClasses.length > 0 && vespClasses.length > 0) {
-            assignmentPhrase = `atribuiu ${totalAlloc} ${aulasWord} de ${disc.name}, sendo ${st?.matutinoHours || 0}h no turno matutino (${matClasses.join(', ')}) e ${st?.vespertinoHours || 0}h no turno vespertino (${vespClasses.join(', ')})`;
+            assignmentPhrase = `atribuiu ${hoursDesc}, sendo ${st?.matutinoHours || 0}h no turno matutino (${matClasses.join(', ')}) e ${st?.vespertinoHours || 0}h no turno vespertino (${vespClasses.join(', ')})`;
           } else if (matClasses.length > 0) {
-            assignmentPhrase = `atribuiu ${totalAlloc} ${aulasWord} de ${disc.name} para o turno matutino (${matClasses.join(', ')})`;
+            assignmentPhrase = `atribuiu ${hoursDesc} para o turno matutino (${matClasses.join(', ')})`;
           } else {
-            assignmentPhrase = `atribuiu ${totalAlloc} ${aulasWord} de ${disc.name} para o turno vespertino (${vespClasses.join(', ')})`;
+            assignmentPhrase = `atribuiu ${hoursDesc} para o turno vespertino (${vespClasses.join(', ')})`;
           }
         } else {
           assignmentPhrase = pkg.isAdditional
@@ -409,7 +431,12 @@ export const buildAssignmentAtaContent = (params: {
 
         const notesText = pkg.notes?.trim() ? ` — ${pkg.notes.trim()}` : '';
         const afterPointsText = `, ${assignmentPhrase}${notesText};`;
-        const discLabel = pkg.isAdditional ? `${disc.name} (Adicionais)` : disc.name;
+        const discLabel =
+          pkg.isAdditional || (classFilter === 'ADICIONAL' && overflowAdditional > 0)
+            ? `${disc.name} (Adicionais)`
+            : overflowAdditional > 0
+              ? `${disc.name} (Reg. + Adicionais)`
+              : disc.name;
         const participantRoleLabel = dual.fn
           ? `Professor(a) — ${discLabel} • Função: ${dual.fn}`
           : `Professor(a) — ${discLabel}`;
@@ -1542,8 +1569,10 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
       plan.packages
         .filter(p => {
           if (!p.teacherName.trim()) return false;
+          const allocCheck = packageStats.get(p.id)?.allocatedHours || 0;
+          const hasOverflow = !p.isAdditional && p.targetHours > 0 && allocCheck > p.targetHours;
           if (classFilter === 'REGULAR' && p.isAdditional) return false;
-          if (classFilter === 'ADICIONAL' && !p.isAdditional) return false;
+          if (classFilter === 'ADICIONAL' && !p.isAdditional && !hasOverflow) return false;
           if (cfg.selectedDisciplineFilter === 'ALL') return true;
           if (cfg.selectedDisciplineFilter === 'MULTI') {
             return multiDiscSet.size === 0 ? true : multiDiscSet.has(p.disciplineId);

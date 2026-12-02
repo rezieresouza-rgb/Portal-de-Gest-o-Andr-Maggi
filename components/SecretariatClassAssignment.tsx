@@ -1112,6 +1112,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   const handleMatrixCellClick = (disciplineId: string, classroomId: string) => {
     const key = makeAllocationKey(disciplineId, classroomId);
     const currentPkgId = plan.allocations[key];
+    const clickedDisc = disciplineMap.get(disciplineId);
+    const clickedHours = clickedDisc?.weeklyHours || 0;
 
     if (isEraserActive) {
       if (currentPkgId) setCellAllocation(disciplineId, classroomId, null);
@@ -1120,28 +1122,54 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
     if (brushPackageId) {
       const brushPkg = packageMap.get(brushPackageId);
-      // Se o modo "Pintar como Adicional" estiver ativo e o pincel selecionado for de pacote regular,
-      // cria/reutiliza o pacote de Aulas Adicionais desse professor na disciplina clicada
-      if (brushPkg && isAdditionalBrushMode && !brushPkg.isAdditional && brushPkg.teacherName.trim()) {
-        if (brushPkg.disciplineId === disciplineId || isMultiDisciplineBrush) {
-          assignTeacherToDisciplineCell(brushPkg, disciplineId, classroomId, true, true);
+      if (brushPkg) {
+        const currentPkg = currentPkgId ? packageMap.get(currentPkgId) : null;
+        const isSameTeacher =
+          !!currentPkg &&
+          !!brushPkg.teacherName.trim() &&
+          normalizeText(currentPkg.teacherName) === normalizeText(brushPkg.teacherName);
+
+        // Toggle: clicar novamente em célula já atribuída ao mesmo pacote/professor limpa a célula
+        if (currentPkgId === brushPackageId || isSameTeacher) {
+          setCellAllocation(disciplineId, classroomId, null);
           return;
         }
-      }
-      if (brushPkg && brushPkg.disciplineId === disciplineId) {
-        // Toggle: se já pertence ao pacote ativo, limpa; senão atribui
-        setCellAllocation(disciplineId, classroomId, currentPkgId === brushPackageId ? null : brushPackageId);
-        return;
-      }
-      if (brushPkg && isMultiDisciplineBrush && brushPkg.teacherName.trim()) {
-        assignTeacherToDisciplineCell(
-          brushPkg,
-          disciplineId,
-          classroomId,
-          true,
-          Boolean(brushPkg.isAdditional || isAdditionalBrushMode)
-        );
-        return;
+
+        // Calcula se a nova turma excede a carga regular do docente -> roteia automaticamente para Aulas Adicionais
+        const tCons = brushPkg.teacherName.trim()
+          ? teacherConsolidation.find(t => t.key === normalizeText(brushPkg.teacherName))
+          : null;
+        const primaryRegularPkg = tCons?.packages.find(p => !p.isAdditional && !p.name.includes('(Compl.)'));
+        const regularBaseLimit =
+          primaryRegularPkg?.targetHours ||
+          (!brushPkg.isAdditional ? brushPkg.targetHours : 0) ||
+          30;
+        const currentRegularAlloc = tCons?.regularAllocatedHours || 0;
+
+        if (brushPkg.disciplineId === disciplineId) {
+          if (!brushPkg.isAdditional && brushPkg.teacherName.trim()) {
+            const pkgAlloc = packageStats.get(brushPkg.id)?.allocatedHours || 0;
+            const exceedsPkgTarget = brushPkg.targetHours > 0 && pkgAlloc + clickedHours > brushPkg.targetHours;
+            if (isAdditionalBrushMode || exceedsPkgTarget) {
+              assignTeacherToDisciplineCell(brushPkg, disciplineId, classroomId, true, true);
+              return;
+            }
+          }
+          setCellAllocation(disciplineId, classroomId, brushPackageId);
+          return;
+        }
+
+        if (isMultiDisciplineBrush && brushPkg.teacherName.trim()) {
+          const exceedsRegularWorkload =
+            regularBaseLimit > 0 &&
+            (currentRegularAlloc >= regularBaseLimit ||
+              currentRegularAlloc + clickedHours > Math.max(regularBaseLimit, 32));
+          const shouldBeAdditional = Boolean(
+            brushPkg.isAdditional || isAdditionalBrushMode || exceedsRegularWorkload
+          );
+          assignTeacherToDisciplineCell(brushPkg, disciplineId, classroomId, true, shouldBeAdditional);
+          return;
+        }
       }
     }
 
@@ -1153,6 +1181,66 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         ? null
         : { disciplineId, classroomId }
     );
+  };
+
+  // Separa automaticamente as turmas excedentes de um pacote regular (alloc > targetHours) para um pacote de Aulas Adicionais
+  const handleSplitOverflowToAdditional = (pkg: AssignmentPackage) => {
+    const disc = disciplineMap.get(pkg.disciplineId);
+    const st = packageStats.get(pkg.id);
+    if (!disc || !st || st.allocatedHours <= pkg.targetHours) return;
+
+    const maxRegularClasses = Math.max(0, Math.floor(pkg.targetHours / disc.weeklyHours));
+    const overflowClasses = st.classrooms.slice(maxRegularClasses);
+    if (overflowClasses.length === 0) return;
+
+    const overflowHours = overflowClasses.length * disc.weeklyHours;
+
+    mutatePlan(prev => {
+      const nextAlloc = { ...prev.allocations };
+      let nextPackages = [...prev.packages];
+      const normTeacher = normalizeText(pkg.teacherName);
+
+      let adicPkg = nextPackages.find(
+        p =>
+          p.disciplineId === pkg.disciplineId &&
+          normalizeText(p.teacherName) === normTeacher &&
+          Boolean(p.isAdditional)
+      );
+
+      if (!adicPkg) {
+        adicPkg = {
+          id: `pkg_${pkg.disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          disciplineId: pkg.disciplineId,
+          name: 'Aulas Adicionais',
+          targetHours: overflowHours,
+          teacherName: pkg.teacherName,
+          staffId: pkg.staffId,
+          bondType: pkg.bondType === 'A_DEFINIR' ? 'EFETIVO' : pkg.bondType,
+          color: pkg.color,
+          originRole: pkg.originRole,
+          exercisedFunction: pkg.exercisedFunction,
+          isAdditional: true,
+          points: pkg.points
+        };
+        nextPackages.push(adicPkg);
+      } else {
+        const existingAdicAlloc = Object.entries(nextAlloc).reduce((acc, [ak, pid]) => {
+          if (pid !== adicPkg!.id) return acc;
+          const [dId] = ak.split('::');
+          return acc + (prev.disciplines.find(d => d.id === dId)?.weeklyHours || 0);
+        }, 0);
+        const newTarget = Math.max(adicPkg.targetHours, existingAdicAlloc + overflowHours);
+        nextPackages = nextPackages.map(p =>
+          p.id === adicPkg!.id ? { ...p, targetHours: newTarget } : p
+        );
+      }
+
+      overflowClasses.forEach(cls => {
+        nextAlloc[makeAllocationKey(pkg.disciplineId, cls.id)] = adicPkg!.id;
+      });
+
+      return { ...prev, packages: nextPackages, allocations: nextAlloc };
+    });
   };
 
   const handleQuickAssignScopeToPackage = (pkg: AssignmentPackage, scope: 'ALL' | 'MATUTINO' | 'VESPERTINO' | 'CLEAR') => {
@@ -2660,6 +2748,16 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               >
                                 {alloc}/{pkg.targetHours}h
                               </span>
+                              {isOver && !pkg.isAdditional && pkg.teacherName.trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSplitOverflowToAdditional(pkg)}
+                                  className="px-2 py-1.5 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-[9px] font-black uppercase whitespace-nowrap shadow-xs transition-all"
+                                  title={`Mover as ${alloc - pkg.targetHours}h excedentes para um pacote próprio de Aulas Adicionais`}
+                                >
+                                  Separar +{alloc - pkg.targetHours}h Adic.
+                                </button>
+                              )}
                             </div>
 
                             {/* Professor(a) + Pontuação (integrado ao RH staff e à Ata PAS) */}
