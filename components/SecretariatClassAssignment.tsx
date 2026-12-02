@@ -124,10 +124,11 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Interação da Matriz (Modo Pincel / Popover)
   const [brushPackageId, setBrushPackageId] = useState<string | null>(null);
-  const [isMultiDisciplineBrush, setIsMultiDisciplineBrush] = useState<boolean>(false);
+  const [isMultiDisciplineBrush, setIsMultiDisciplineBrush] = useState<boolean>(true);
   const [isEraserActive, setIsEraserActive] = useState<boolean>(false);
   const [matrixDisciplineFilter, setMatrixDisciplineFilter] = useState<string>('ALL');
   const [activeCellPicker, setActiveCellPicker] = useState<{ disciplineId: string; classroomId: string } | null>(null);
+  const [cellPickerSearch, setCellPickerSearch] = useState<string>('');
 
   // Busca na aba Professores e Pacotes
   const [teacherSearch, setTeacherSearch] = useState<string>('');
@@ -1096,7 +1097,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       }
     }
 
-    // Abre seletor rápido inline na célula
+    // Abre seletor rápido modal na célula
+    setCellPickerSearch('');
     setActiveCellPicker(prev =>
       prev && prev.disciplineId === disciplineId && prev.classroomId === classroomId
         ? null
@@ -1660,12 +1662,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       const colorMeta = pkg ? getPackageColorMeta(pkg.color) : null;
                       if (pkg) shiftAllocated += disc.weeklyHours;
 
-                      const isPickerOpen =
-                        activeCellPicker?.disciplineId === disc.id &&
-                        activeCellPicker?.classroomId === cls.id;
-
                       return (
-                        <td key={cls.id} className="p-1.5 text-center relative">
+                        <td key={cls.id} className="p-1.5 text-center">
                           <button
                             type="button"
                             onClick={() => handleMatrixCellClick(disc.id, cls.id)}
@@ -1695,170 +1693,6 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               <span className="text-[9px] font-bold">+ {disc.weeklyHours}h</span>
                             )}
                           </button>
-
-                          {/* Seletor rápido popover quando clicado sem modo pincel */}
-                          {isPickerOpen && (
-                            <div className="absolute z-30 left-1/2 -translate-x-1/2 top-full mt-1 w-64 max-h-80 overflow-y-auto custom-scrollbar bg-white rounded-2xl shadow-xl border border-slate-200 p-2 text-left space-y-1">
-                              <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100 sticky top-0 bg-white">
-                                <span className="text-[9px] font-black uppercase text-slate-500">
-                                  {disc.name} • {cls.label}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    setActiveCellPicker(null);
-                                  }}
-                                  className="text-slate-400 hover:text-slate-700"
-                                >
-                                  <X size={12} />
-                                </button>
-                              </div>
-
-                              {discPackages.map(optPkg => {
-                                const cm = getPackageColorMeta(optPkg.color);
-                                const st = packageStats.get(optPkg.id);
-                                const isSelected = pkgId === optPkg.id;
-                                return (
-                                  <button
-                                    key={optPkg.id}
-                                    type="button"
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      setCellAllocation(disc.id, cls.id, optPkg.id);
-                                      setActiveCellPicker(null);
-                                    }}
-                                    className={`w-full px-2.5 py-1.5 rounded-xl text-left text-[11px] font-bold flex items-center justify-between gap-2 transition-colors ${
-                                      isSelected ? 'bg-indigo-50 text-indigo-900' : 'hover:bg-slate-50 text-slate-700'
-                                    }`}
-                                  >
-                                    <span className="flex items-center gap-2 truncate">
-                                      <span
-                                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                                        style={{ backgroundColor: cm.swatch }}
-                                      />
-                                      <span className="truncate">
-                                        {optPkg.teacherName.trim() || `${optPkg.name} (Vaga)`}
-                                      </span>
-                                    </span>
-                                    <span className="text-[9px] font-black text-slate-400 shrink-0">
-                                      {st?.allocatedHours || 0}/{optPkg.targetHours}h
-                                    </span>
-                                  </button>
-                                );
-                              })}
-
-                              {/* Professores de outras disciplinas (atribuição multidisciplinar em 1 clique) */}
-                              {(() => {
-                                const otherDiscTeachers = teacherConsolidation.filter(
-                                  t => !t.disciplineIds.has(disc.id)
-                                );
-                                if (otherDiscTeachers.length === 0) return null;
-                                return (
-                                  <div className="pt-1.5 mt-1 border-t border-slate-100 space-y-0.5">
-                                    <span className="px-2 text-[8.5px] font-black uppercase tracking-wider text-indigo-600 block">
-                                      Professores de Outras Disciplinas
-                                    </span>
-                                    {otherDiscTeachers.map(t => {
-                                      const cm = getPackageColorMeta(t.color);
-                                      return (
-                                        <button
-                                          key={t.key}
-                                          type="button"
-                                          onClick={e => {
-                                            e.stopPropagation();
-                                            assignTeacherToDisciplineCell(
-                                              {
-                                                teacherName: t.displayName,
-                                                staffId: t.staffId,
-                                                color: t.color,
-                                                points: t.points,
-                                                originRole: t.originRole,
-                                                exercisedFunction: t.exercisedFunction,
-                                                bondType: t.bondTypes.has('EFETIVO')
-                                                  ? 'EFETIVO'
-                                                  : t.bondTypes.has('CONTRATO')
-                                                    ? 'CONTRATO'
-                                                    : 'EFETIVO'
-                                              },
-                                              disc.id,
-                                              cls.id
-                                            );
-                                            setActiveCellPicker(null);
-                                          }}
-                                          className="w-full px-2.5 py-1.5 rounded-xl text-left text-[10.5px] font-bold flex items-center justify-between gap-2 hover:bg-indigo-50/70 text-slate-700 transition-colors"
-                                          title={`Atribuir ${t.displayName} também em ${disc.name}`}
-                                        >
-                                          <span className="flex items-center gap-2 min-w-0">
-                                            <span
-                                              className="w-2 h-2 rounded-full shrink-0"
-                                              style={{ backgroundColor: cm.swatch }}
-                                            />
-                                            <span className="truncate">
-                                              {t.displayName}{' '}
-                                              <span className="text-[9px] font-semibold text-slate-400">
-                                                ({Array.from(t.disciplines).join(', ')})
-                                              </span>
-                                            </span>
-                                          </span>
-                                          <span className="text-[9px] font-black text-indigo-600 shrink-0">
-                                            + {t.allocatedHoursTotal}h
-                                          </span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                );
-                              })()}
-
-                              {/* Escolher qualquer servidor do RH diretamente */}
-                              {staffOptions.length > 0 && (
-                                <div className="pt-1.5 mt-1 border-t border-slate-100 px-1">
-                                  <select
-                                    defaultValue=""
-                                    onClick={e => e.stopPropagation()}
-                                    onChange={e => {
-                                      const stId = e.target.value;
-                                      const stObj = staffOptions.find(s => s.id === stId);
-                                      if (!stObj) return;
-                                      assignTeacherToDisciplineCell(
-                                        {
-                                          teacherName: stObj.name,
-                                          staffId: stObj.id,
-                                          bondType: 'EFETIVO'
-                                        },
-                                        disc.id,
-                                        cls.id
-                                      );
-                                      setActiveCellPicker(null);
-                                    }}
-                                    className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[10px] font-bold text-slate-700 outline-none"
-                                  >
-                                    <option value="">+ Outro servidor do RH...</option>
-                                    {staffOptions.map(s => (
-                                      <option key={s.id} value={s.id}>
-                                        {s.name} ({s.jobFunction || s.serverType})
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              )}
-
-                              {pkgId && (
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    setCellAllocation(disc.id, cls.id, null);
-                                    setActiveCellPicker(null);
-                                  }}
-                                  className="w-full px-2.5 py-1.5 rounded-xl text-left text-[10px] font-black uppercase text-rose-600 hover:bg-rose-50 flex items-center gap-1.5 border-t border-slate-100 mt-1 pt-1.5"
-                                >
-                                  <Eraser size={11} /> Remover Atribuição
-                                </button>
-                              )}
-                            </div>
-                          )}
                         </td>
                       );
                     })}
@@ -4126,6 +3960,244 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
           </div>
         </div>
       )}
+
+      {/* ================================================================= */}
+      {/* MODAL SELETOR RÁPIDO DE CÉLULA (SEM RECORTE + MULTIDISCIPLINAR)   */}
+      {/* ================================================================= */}
+      {activeCellPicker && (() => {
+        const pickerDisc = disciplineMap.get(activeCellPicker.disciplineId);
+        const pickerCls = classroomMap.get(activeCellPicker.classroomId);
+        if (!pickerDisc || !pickerCls) return null;
+
+        const currentKey = makeAllocationKey(pickerDisc.id, pickerCls.id);
+        const currentPkgId = plan.allocations[currentKey];
+        const discPkgs = plan.packages.filter(p => p.disciplineId === pickerDisc.id);
+        const q = normalizeText(cellPickerSearch);
+
+        const filteredDiscPkgs = discPkgs.filter(p => {
+          if (!q) return true;
+          return (
+            normalizeText(p.teacherName).includes(q) ||
+            normalizeText(p.name).includes(q)
+          );
+        });
+
+        const otherDiscTeachers = teacherConsolidation.filter(t => {
+          if (t.disciplineIds.has(pickerDisc.id)) return false;
+          if (!q) return true;
+          return (
+            normalizeText(t.displayName).includes(q) ||
+            (Array.from(t.disciplines) as string[]).some(d => normalizeText(d).includes(q))
+          );
+        });
+
+        const existingTeacherNames = new Set(teacherConsolidation.map(t => t.key));
+        const rhCandidates = staffOptions.filter(s => {
+          if (existingTeacherNames.has(normalizeText(s.name))) return false;
+          if (!q) return true;
+          return (
+            normalizeText(s.name).includes(q) ||
+            normalizeText(s.jobFunction).includes(q) ||
+            normalizeText(s.serverType).includes(q)
+          );
+        });
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
+            onClick={() => setActiveCellPicker(null)}
+          >
+            <div
+              className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden flex flex-col max-h-[85vh]"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-widest text-indigo-300 block">
+                    Atribuir Professor à Turma
+                  </span>
+                  <h4 className="text-sm font-black uppercase">
+                    {pickerDisc.name} • {pickerCls.label} ({pickerCls.shift}) — {pickerDisc.weeklyHours}h
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveCellPicker(null)}
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="p-3 border-b border-slate-100 bg-slate-50">
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={cellPickerSearch}
+                    onChange={e => setCellPickerSearch(e.target.value)}
+                    placeholder="Buscar professor (ex.: Marcos, Denielle, Heloiza...)"
+                    className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 overflow-y-auto custom-scrollbar space-y-3 flex-1">
+                {/* 1. Pacotes da disciplina atual */}
+                <div className="space-y-1">
+                  <span className="px-2 text-[9px] font-black uppercase tracking-wider text-slate-400 block">
+                    Pacotes de {pickerDisc.name}
+                  </span>
+                  {filteredDiscPkgs.length === 0 ? (
+                    <p className="px-2 text-[11px] text-slate-400 italic">Nenhum pacote correspondente.</p>
+                  ) : (
+                    filteredDiscPkgs.map(optPkg => {
+                      const cm = getPackageColorMeta(optPkg.color);
+                      const st = packageStats.get(optPkg.id);
+                      const isSelected = currentPkgId === optPkg.id;
+                      return (
+                        <button
+                          key={optPkg.id}
+                          type="button"
+                          onClick={() => {
+                            setCellAllocation(pickerDisc.id, pickerCls.id, optPkg.id);
+                            setActiveCellPicker(null);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 border transition-all ${
+                            isSelected
+                              ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                              : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0"
+                              style={{ backgroundColor: cm.swatch }}
+                            />
+                            <span className="truncate uppercase">
+                              {optPkg.teacherName.trim() || `${optPkg.name} (Vaga)`}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-400">({optPkg.name})</span>
+                          </span>
+                          <span className="text-[10px] font-black text-slate-500 shrink-0">
+                            {st?.allocatedHours || 0}/{optPkg.targetHours}h
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* 2. Professores de outras disciplinas (atribuição multidisciplinar em 1 clique) */}
+                {otherDiscTeachers.length > 0 && (
+                  <div className="space-y-1 pt-2 border-t border-slate-100">
+                    <span className="px-2 text-[9px] font-black uppercase tracking-wider text-indigo-600 block">
+                      Professores de Outras Disciplinas (Atribuição Multidisciplinar)
+                    </span>
+                    {otherDiscTeachers.map(t => {
+                      const cm = getPackageColorMeta(t.color);
+                      return (
+                        <button
+                          key={t.key}
+                          type="button"
+                          onClick={() => {
+                            assignTeacherToDisciplineCell(
+                              {
+                                teacherName: t.displayName,
+                                staffId: t.staffId,
+                                color: t.color,
+                                points: t.points,
+                                originRole: t.originRole,
+                                exercisedFunction: t.exercisedFunction,
+                                bondType: t.bondTypes.has('EFETIVO')
+                                  ? 'EFETIVO'
+                                  : t.bondTypes.has('CONTRATO')
+                                    ? 'CONTRATO'
+                                    : 'EFETIVO'
+                              },
+                              pickerDisc.id,
+                              pickerCls.id
+                            );
+                            setActiveCellPicker(null);
+                          }}
+                          className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 bg-indigo-50/40 hover:bg-indigo-100/70 border border-indigo-100 text-slate-800 transition-all"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0"
+                              style={{ backgroundColor: cm.swatch }}
+                            />
+                            <span className="truncate">
+                              <span className="uppercase">{t.displayName}</span>{' '}
+                              <span className="text-[10px] font-semibold text-indigo-600">
+                                ({Array.from(t.disciplines).join(', ')})
+                              </span>
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-black text-indigo-700 shrink-0">
+                            + Atribuir ({t.allocatedHoursTotal}h)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* 3. Outros servidores / professores do RH */}
+                {rhCandidates.length > 0 && (
+                  <div className="space-y-1 pt-2 border-t border-slate-100">
+                    <span className="px-2 text-[9px] font-black uppercase tracking-wider text-emerald-700 block">
+                      Outros Professores / Servidores do RH
+                    </span>
+                    <div className="space-y-1 max-h-40 overflow-y-auto custom-scrollbar">
+                      {rhCandidates.slice(0, 25).map(s => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            assignTeacherToDisciplineCell(
+                              {
+                                teacherName: s.name,
+                                staffId: s.id,
+                                bondType: 'EFETIVO'
+                              },
+                              pickerDisc.id,
+                              pickerCls.id
+                            );
+                            setActiveCellPicker(null);
+                          }}
+                          className="w-full px-3 py-1.5 rounded-xl text-left text-[11px] font-bold flex items-center justify-between gap-2 hover:bg-emerald-50 border border-transparent hover:border-emerald-200 text-slate-700 transition-all"
+                        >
+                          <span className="truncate uppercase">{s.name}</span>
+                          <span className="text-[9px] font-bold text-slate-400 shrink-0 uppercase">
+                            {s.jobFunction || s.serverType}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {currentPkgId && (
+                <div className="p-3 border-t border-slate-100 bg-slate-50">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCellAllocation(pickerDisc.id, pickerCls.id, null);
+                      setActiveCellPicker(null);
+                    }}
+                    className="w-full py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-[11px] font-black uppercase flex items-center justify-center gap-1.5 transition-all"
+                  >
+                    <Eraser size={13} /> Remover Atribuição desta Célula
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ================================================================= */}
       {/* ÁREA EXCLUSIVA DE IMPRESSÃO A4                                    */}
