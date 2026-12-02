@@ -291,7 +291,8 @@ export interface AssignmentAtaConfig {
   scopeMode: AtaScopeMode;          // 'CARGOS' | 'AULAS' | 'COMPLETA'
   selectedRoleFilter: string;       // 'ALL' | 'MULTI' | 'CAT:READEQUADOS' | ... | role.id
   selectedRoleIds?: string[];       // lista de role.id quando selectedRoleFilter === 'MULTI'
-  selectedDisciplineFilter: string; // 'ALL' | discipline.id
+  selectedDisciplineFilter: string; // 'ALL' | 'MULTI' | discipline.id
+  selectedDisciplineIds?: string[]; // lista de discipline.id quando selectedDisciplineFilter === 'MULTI'
   audienceClause: string;           // ex: 'que estão atribuídos em cargos de Readequação no ano de 2026,'
   introStartClause: string;         // opcional customização da frase "A atribuição iniciou..."
   extraNotes: string;               // observações/deliberações extras antes do encerramento
@@ -316,6 +317,7 @@ export const createDefaultAtaConfig = (year: number = 2027): AssignmentAtaConfig
     selectedRoleFilter: 'ALL',
     selectedRoleIds: [],
     selectedDisciplineFilter: 'ALL',
+    selectedDisciplineIds: [],
     audienceClause: '',
     introStartClause: '',
     extraNotes: '',

@@ -255,13 +255,27 @@ export const buildAssignmentAtaContent = (params: {
 
   const groups: AtaRenderedGroup[] = [];
   const participantNames: Array<{ name: string; role: string; cpf?: string; registration?: string }> = [];
-  const seenParticipants = new Set<string>();
+  const participantIndexByKey = new Map<string, number>();
 
   const registerParticipant = (name: string, role: string, staff: AtaStaffDirectoryEntry | null) => {
     const displayName = staff?.name ? staff.name.trim() : name.trim();
     const k = displayName.toUpperCase();
-    if (!k || seenParticipants.has(k)) return;
-    seenParticipants.add(k);
+    if (!k) return;
+    const existingIdx = participantIndexByKey.get(k);
+    if (existingIdx !== undefined) {
+      const existing = participantNames[existingIdx];
+      if (role && !existing.role.toUpperCase().includes(role.toUpperCase())) {
+        // Mescla segunda disciplina / cargo no mesmo signatário sem duplicar linha de assinatura
+        const cleanAdd = role.replace(/^Professor\(a\)\s*—\s*/i, '');
+        if (existing.role.startsWith('Professor(a) —') && role.startsWith('Professor(a) —')) {
+          existing.role = `${existing.role} / ${cleanAdd}`;
+        } else {
+          existing.role = `${existing.role} • ${role}`;
+        }
+      }
+      return;
+    }
+    participantIndexByKey.set(k, participantNames.length);
     participantNames.push({
       name: displayName,
       role,
@@ -339,9 +353,14 @@ export const buildAssignmentAtaContent = (params: {
 
   // 2) AULAS / PROFESSORES
   if (cfg.scopeMode === 'AULAS' || cfg.scopeMode === 'COMPLETA') {
-    const targetDisciplines = plan.disciplines.filter(
-      d => cfg.selectedDisciplineFilter === 'ALL' || d.id === cfg.selectedDisciplineFilter
-    );
+    const selectedMultiDiscIds = new Set(cfg.selectedDisciplineIds || []);
+    const targetDisciplines = plan.disciplines.filter(d => {
+      if (cfg.selectedDisciplineFilter === 'ALL') return true;
+      if (cfg.selectedDisciplineFilter === 'MULTI') {
+        return selectedMultiDiscIds.size === 0 ? true : selectedMultiDiscIds.has(d.id);
+      }
+      return d.id === cfg.selectedDisciplineFilter;
+    });
 
     targetDisciplines.forEach(disc => {
       const discPackages = plan.packages.filter(
@@ -438,7 +457,16 @@ export const buildAssignmentAtaContent = (params: {
       autoIntroStart = 'A atribuição dos cargos e funções da unidade escolar ocorreu conforme a classificação e escolha dos profissionais, ficando da seguinte maneira:';
     }
   } else if (cfg.scopeMode === 'AULAS') {
-    if (cfg.selectedDisciplineFilter !== 'ALL') {
+    if (cfg.selectedDisciplineFilter === 'MULTI' && (cfg.selectedDisciplineIds || []).length > 0) {
+      const names = plan.disciplines
+        .filter(d => (cfg.selectedDisciplineIds || []).includes(d.id))
+        .map(d => d.name);
+      const joinedNames =
+        names.length > 1
+          ? `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`
+          : names[0] || 'regência';
+      autoIntroStart = `A atribuição iniciou pelos(as) professores(as) das disciplinas de ${joinedNames}, ficando da seguinte maneira:`;
+    } else if (cfg.selectedDisciplineFilter !== 'ALL' && cfg.selectedDisciplineFilter !== 'MULTI') {
       const dObj = disciplineMap.get(cfg.selectedDisciplineFilter);
       autoIntroStart = `A atribuição iniciou pelos(as) professores(as) da disciplina de ${dObj?.name || 'regência'}, ficando da seguinte maneira:`;
     } else {
@@ -1487,12 +1515,16 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     }
 
     if (cfg.scopeMode === 'AULAS' || cfg.scopeMode === 'COMPLETA') {
+      const multiDiscSet = new Set(cfg.selectedDisciplineIds || []);
       plan.packages
-        .filter(
-          p =>
-            p.teacherName.trim() &&
-            (cfg.selectedDisciplineFilter === 'ALL' || p.disciplineId === cfg.selectedDisciplineFilter)
-        )
+        .filter(p => {
+          if (!p.teacherName.trim()) return false;
+          if (cfg.selectedDisciplineFilter === 'ALL') return true;
+          if (cfg.selectedDisciplineFilter === 'MULTI') {
+            return multiDiscSet.size === 0 ? true : multiDiscSet.has(p.disciplineId);
+          }
+          return p.disciplineId === cfg.selectedDisciplineFilter;
+        })
         .forEach(p => {
           const st = resolveStaffFromDirectory(p.teacherName, p.staffId, staffOptions);
           const docs = [
@@ -1516,7 +1548,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     }
 
     return list;
-  }, [cfg.scopeMode, cfg.selectedRoleFilter, cfg.selectedRoleIds, cfg.selectedDisciplineFilter, staffRoles, plan.packages, disciplineMap, staffOptions]);
+  }, [cfg.scopeMode, cfg.selectedRoleFilter, cfg.selectedRoleIds, cfg.selectedDisciplineFilter, cfg.selectedDisciplineIds, staffRoles, plan.packages, disciplineMap, staffOptions]);
 
   return (
     <div className="space-y-5">
@@ -1770,22 +1802,69 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
 
           {/* Filtro específico de Disciplina (quando AULAS ou COMPLETA) */}
           {(cfg.scopeMode === 'AULAS' || cfg.scopeMode === 'COMPLETA') && (
-            <div className="sm:col-span-2">
-              <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">
-                Filtrar Disciplina na Ata
-              </label>
-              <select
-                value={cfg.selectedDisciplineFilter}
-                onChange={e => onUpdateAtaConfig({ selectedDisciplineFilter: e.target.value })}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
-              >
-                <option value="ALL">Todas as Disciplinas ({plan.disciplines.length})</option>
-                {plan.disciplines.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.weeklyHours}h/turma)
-                  </option>
-                ))}
-              </select>
+            <div className="sm:col-span-2 space-y-2">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">
+                  Filtrar Disciplina na Ata
+                </label>
+                <select
+                  value={cfg.selectedDisciplineFilter}
+                  onChange={e => onUpdateAtaConfig({ selectedDisciplineFilter: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                >
+                  <option value="ALL">Todas as Disciplinas ({plan.disciplines.length})</option>
+                  <option value="MULTI">Selecionar 2 ou mais disciplinas específicas...</option>
+                  {plan.disciplines.map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.weeklyHours}h/turma)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {cfg.selectedDisciplineFilter === 'MULTI' && (
+                <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9px] font-black uppercase text-indigo-800">
+                      Marque as disciplinas desta Ata ({(cfg.selectedDisciplineIds || []).length} selecionada(s))
+                    </span>
+                    {(cfg.selectedDisciplineIds || []).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAtaConfig({ selectedDisciplineIds: [] })}
+                        className="text-[9px] font-black uppercase text-indigo-600 hover:underline"
+                      >
+                        Limpar seleção
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {plan.disciplines.map(d => {
+                      const activeIds = cfg.selectedDisciplineIds || [];
+                      const isSelected = activeIds.includes(d.id);
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => {
+                            const next = isSelected
+                              ? activeIds.filter(id => id !== d.id)
+                              : [...activeIds, d.id];
+                            onUpdateAtaConfig({ selectedDisciplineIds: next });
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase border transition-all ${
+                            isSelected
+                              ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
+                          }`}
+                        >
+                          {d.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

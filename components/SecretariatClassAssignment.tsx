@@ -124,6 +124,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Interação da Matriz (Modo Pincel / Popover)
   const [brushPackageId, setBrushPackageId] = useState<string | null>(null);
+  const [isMultiDisciplineBrush, setIsMultiDisciplineBrush] = useState<boolean>(false);
   const [isEraserActive, setIsEraserActive] = useState<boolean>(false);
   const [matrixDisciplineFilter, setMatrixDisciplineFilter] = useState<string>('ALL');
   const [activeCellPicker, setActiveCellPicker] = useState<{ disciplineId: string; classroomId: string } | null>(null);
@@ -518,9 +519,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       {
         key: string;
         displayName: string;
+        staffId?: string;
+        color: string;
+        points?: string;
+        originRole?: string;
+        exercisedFunction?: string;
         bondTypes: Set<TeacherBondType>;
         packages: AssignmentPackage[];
         disciplines: Set<string>;
+        disciplineIds: Set<string>;
         targetHoursTotal: number;
         allocatedHoursTotal: number;
         matutinoHours: number;
@@ -537,9 +544,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         byTeacher.set(key, {
           key,
           displayName: name,
+          staffId: pkg.staffId,
+          color: pkg.color,
+          points: pkg.points,
+          originRole: pkg.originRole,
+          exercisedFunction: pkg.exercisedFunction,
           bondTypes: new Set(),
           packages: [],
           disciplines: new Set(),
+          disciplineIds: new Set(),
           targetHoursTotal: 0,
           allocatedHoursTotal: 0,
           matutinoHours: 0,
@@ -551,9 +564,16 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       const disc = disciplineMap.get(pkg.disciplineId);
       const st = packageStats.get(pkg.id);
 
+      if (!entry.staffId && pkg.staffId) entry.staffId = pkg.staffId;
+      if (!entry.points && pkg.points) entry.points = pkg.points;
+      if (!entry.originRole && pkg.originRole) entry.originRole = pkg.originRole;
+      if (!entry.exercisedFunction && pkg.exercisedFunction) entry.exercisedFunction = pkg.exercisedFunction;
       entry.bondTypes.add(pkg.bondType);
       entry.packages.push(pkg);
-      if (disc) entry.disciplines.add(disc.name);
+      if (disc) {
+        entry.disciplines.add(disc.name);
+        entry.disciplineIds.add(disc.id);
+      }
       entry.targetHoursTotal += Number(pkg.targetHours) || 0;
 
       if (st && disc) {
@@ -916,6 +936,144 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
     });
   };
 
+  // Atribui um professor a uma célula de QUALQUER disciplina (reutiliza ou cria pacote complementar automaticamente)
+  const assignTeacherToDisciplineCell = (
+    teacher: {
+      teacherName: string;
+      staffId?: string;
+      bondType?: TeacherBondType;
+      color?: string;
+      points?: string;
+      originRole?: string;
+      exercisedFunction?: string;
+    },
+    disciplineId: string,
+    classroomId: string,
+    toggleIfSame: boolean = false
+  ) => {
+    const cleanName = teacher.teacherName.trim();
+    if (!cleanName) return;
+    const normTarget = normalizeText(cleanName);
+    const key = makeAllocationKey(disciplineId, classroomId);
+
+    mutatePlan(prev => {
+      const disc = prev.disciplines.find(d => d.id === disciplineId);
+      const weeklyHours = disc?.weeklyHours || 2;
+      const nextAlloc = { ...prev.allocations };
+      let nextPackages = [...prev.packages];
+
+      let targetPkg = nextPackages.find(
+        p => p.disciplineId === disciplineId && normalizeText(p.teacherName) === normTarget
+      );
+
+      if (targetPkg) {
+        if (toggleIfSame && nextAlloc[key] === targetPkg.id) {
+          delete nextAlloc[key];
+          return { ...prev, allocations: nextAlloc };
+        }
+        nextAlloc[key] = targetPkg.id;
+        // Se for pacote complementar criado automaticamente, acompanha a carga alocada quando ultrapassar
+        if (targetPkg.name.includes('(Compl.)')) {
+          const newAllocHours = Object.entries(nextAlloc).reduce((acc, [ak, pid]) => {
+            if (pid !== targetPkg!.id) return acc;
+            const [dId] = ak.split('::');
+            const dObj = prev.disciplines.find(d => d.id === dId);
+            return acc + (dObj?.weeklyHours || 0);
+          }, 0);
+          if (newAllocHours > targetPkg.targetHours) {
+            nextPackages = nextPackages.map(p =>
+              p.id === targetPkg!.id ? { ...p, targetHours: newAllocHours } : p
+            );
+          }
+        }
+        return { ...prev, packages: nextPackages, allocations: nextAlloc };
+      }
+
+      const discCount = nextPackages.filter(p => p.disciplineId === disciplineId).length;
+      const sameTeacherAnyPkg = nextPackages.find(p => normalizeText(p.teacherName) === normTarget);
+      const colorId =
+        teacher.color ||
+        sameTeacherAnyPkg?.color ||
+        PACKAGE_COLOR_PALETTE[(nextPackages.length + discCount) % PACKAGE_COLOR_PALETTE.length].id;
+
+      const newPkg: AssignmentPackage = {
+        id: `pkg_${disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        disciplineId,
+        name: `Pacote ${discCount + 1} (Compl.)`,
+        targetHours: weeklyHours,
+        teacherName: cleanName,
+        staffId: teacher.staffId || sameTeacherAnyPkg?.staffId,
+        bondType: teacher.bondType || sameTeacherAnyPkg?.bondType || 'EFETIVO',
+        color: colorId,
+        originRole: teacher.originRole || sameTeacherAnyPkg?.originRole,
+        exercisedFunction: teacher.exercisedFunction || sameTeacherAnyPkg?.exercisedFunction,
+        points: teacher.points || sameTeacherAnyPkg?.points
+      };
+
+      nextPackages.push(newPkg);
+      nextAlloc[key] = newPkg.id;
+      return { ...prev, packages: nextPackages, allocations: nextAlloc };
+    });
+  };
+
+  // Adiciona uma nova disciplina (pacote complementar) a um professor já existente
+  const handleAddDisciplineToTeacher = (
+    teacher: {
+      displayName: string;
+      staffId?: string;
+      color: string;
+      points?: string;
+      originRole?: string;
+      exercisedFunction?: string;
+      bondTypes: Set<TeacherBondType>;
+    },
+    disciplineId: string
+  ) => {
+    if (!disciplineId) return;
+    const discStat = disciplineStats.find(d => d.discipline.id === disciplineId);
+    const existingInDisc = plan.packages.filter(p => p.disciplineId === disciplineId);
+    const alreadyHas = existingInDisc.find(
+      p => normalizeText(p.teacherName) === normalizeText(teacher.displayName)
+    );
+    if (alreadyHas) {
+      setMatrixDisciplineFilter(disciplineId);
+      setBrushPackageId(alreadyHas.id);
+      setIsEraserActive(false);
+      setSubTab('matriz');
+      return;
+    }
+
+    const suggestedHours =
+      discStat && discStat.plannedResidualHours > 0
+        ? discStat.plannedResidualHours
+        : discStat?.discipline.weeklyHours || 4;
+
+    const primaryBond: TeacherBondType = teacher.bondTypes.has('EFETIVO')
+      ? 'EFETIVO'
+      : teacher.bondTypes.has('CONTRATO')
+        ? 'CONTRATO'
+        : 'EFETIVO';
+
+    const newPkg: AssignmentPackage = {
+      id: `pkg_${disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      disciplineId,
+      name: `Pacote ${existingInDisc.length + 1} (Compl.)`,
+      targetHours: suggestedHours,
+      teacherName: teacher.displayName,
+      staffId: teacher.staffId,
+      bondType: primaryBond,
+      color: teacher.color,
+      originRole: teacher.originRole,
+      exercisedFunction: teacher.exercisedFunction,
+      points: teacher.points
+    };
+
+    mutatePlan(prev => ({
+      ...prev,
+      packages: [...prev.packages, newPkg]
+    }));
+  };
+
   const handleMatrixCellClick = (disciplineId: string, classroomId: string) => {
     const key = makeAllocationKey(disciplineId, classroomId);
     const currentPkgId = plan.allocations[key];
@@ -930,6 +1088,10 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       if (brushPkg && brushPkg.disciplineId === disciplineId) {
         // Toggle: se já pertence ao pacote ativo, limpa; senão atribui
         setCellAllocation(disciplineId, classroomId, currentPkgId === brushPackageId ? null : brushPackageId);
+        return;
+      }
+      if (brushPkg && isMultiDisciplineBrush && brushPkg.teacherName.trim()) {
+        assignTeacherToDisciplineCell(brushPkg, disciplineId, classroomId, true);
         return;
       }
     }
@@ -986,10 +1148,28 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   const handleUpdatePackage = (pkgId: string, patch: Partial<AssignmentPackage>) => {
-    mutatePlan(prev => ({
-      ...prev,
-      packages: prev.packages.map(p => (p.id === pkgId ? { ...p, ...patch } : p))
-    }));
+    mutatePlan(prev => {
+      let enrichedPatch = { ...patch };
+      // Se o professor informado já possui pacote em outra disciplina, mantém cor e vínculo consistentes
+      if (patch.teacherName && patch.teacherName.trim()) {
+        const normName = normalizeText(patch.teacherName);
+        const sibling = prev.packages.find(
+          p => p.id !== pkgId && normalizeText(p.teacherName) === normName
+        );
+        if (sibling) {
+          if (patch.color === undefined) enrichedPatch.color = sibling.color;
+          if (patch.staffId === undefined && sibling.staffId) enrichedPatch.staffId = sibling.staffId;
+          if (patch.originRole === undefined && sibling.originRole) enrichedPatch.originRole = sibling.originRole;
+          if (patch.exercisedFunction === undefined && sibling.exercisedFunction) {
+            enrichedPatch.exercisedFunction = sibling.exercisedFunction;
+          }
+        }
+      }
+      return {
+        ...prev,
+        packages: prev.packages.map(p => (p.id === pkgId ? { ...p, ...enrichedPatch } : p))
+      };
+    });
   };
 
   const handleDeletePackage = (pkg: AssignmentPackage) => {
@@ -1421,8 +1601,10 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             {isEraserActive
               ? 'Modo Borracha ativo: clique nas células para limpar'
               : activeBrushPkg
-                ? `Modo Pincel: clique nas turmas de ${disciplineMap.get(activeBrushPkg.disciplineId)?.name} para atribuir a ${activeBrushPkg.teacherName || activeBrushPkg.name}`
-                : 'Clique em qualquer célula para atribuir um pacote/professor'}
+                ? isMultiDisciplineBrush && activeBrushPkg.teacherName.trim()
+                  ? `Modo Multidisciplinar: clique em qualquer turma de qualquer disciplina para atribuir a ${activeBrushPkg.teacherName}`
+                  : `Modo Pincel: clique nas turmas de ${disciplineMap.get(activeBrushPkg.disciplineId)?.name} para atribuir a ${activeBrushPkg.teacherName || activeBrushPkg.name}`
+                : 'Clique em qualquer célula para atribuir um pacote ou professor (inclusive de outra disciplina)'}
           </span>
         </div>
 
@@ -1445,7 +1627,10 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             <tbody className="divide-y divide-slate-100">
               {visibleDisciplines.map(disc => {
                 const discPackages = plan.packages.filter(p => p.disciplineId === disc.id);
-                const isBrushMatch = activeBrushPkg?.disciplineId === disc.id;
+                const isBrushMatch = activeBrushPkg
+                  ? activeBrushPkg.disciplineId === disc.id ||
+                    (isMultiDisciplineBrush && !!activeBrushPkg.teacherName.trim())
+                  : false;
                 const shiftTotal = classes.length * disc.weeklyHours;
                 let shiftAllocated = 0;
 
@@ -1513,8 +1698,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
                           {/* Seletor rápido popover quando clicado sem modo pincel */}
                           {isPickerOpen && (
-                            <div className="absolute z-30 left-1/2 -translate-x-1/2 top-full mt-1 w-56 bg-white rounded-2xl shadow-xl border border-slate-200 p-2 text-left space-y-1">
-                              <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100">
+                            <div className="absolute z-30 left-1/2 -translate-x-1/2 top-full mt-1 w-64 max-h-80 overflow-y-auto custom-scrollbar bg-white rounded-2xl shadow-xl border border-slate-200 p-2 text-left space-y-1">
+                              <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100 sticky top-0 bg-white">
                                 <span className="text-[9px] font-black uppercase text-slate-500">
                                   {disc.name} • {cls.label}
                                 </span>
@@ -1562,6 +1747,102 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                   </button>
                                 );
                               })}
+
+                              {/* Professores de outras disciplinas (atribuição multidisciplinar em 1 clique) */}
+                              {(() => {
+                                const otherDiscTeachers = teacherConsolidation.filter(
+                                  t => !t.disciplineIds.has(disc.id)
+                                );
+                                if (otherDiscTeachers.length === 0) return null;
+                                return (
+                                  <div className="pt-1.5 mt-1 border-t border-slate-100 space-y-0.5">
+                                    <span className="px-2 text-[8.5px] font-black uppercase tracking-wider text-indigo-600 block">
+                                      Professores de Outras Disciplinas
+                                    </span>
+                                    {otherDiscTeachers.map(t => {
+                                      const cm = getPackageColorMeta(t.color);
+                                      return (
+                                        <button
+                                          key={t.key}
+                                          type="button"
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            assignTeacherToDisciplineCell(
+                                              {
+                                                teacherName: t.displayName,
+                                                staffId: t.staffId,
+                                                color: t.color,
+                                                points: t.points,
+                                                originRole: t.originRole,
+                                                exercisedFunction: t.exercisedFunction,
+                                                bondType: t.bondTypes.has('EFETIVO')
+                                                  ? 'EFETIVO'
+                                                  : t.bondTypes.has('CONTRATO')
+                                                    ? 'CONTRATO'
+                                                    : 'EFETIVO'
+                                              },
+                                              disc.id,
+                                              cls.id
+                                            );
+                                            setActiveCellPicker(null);
+                                          }}
+                                          className="w-full px-2.5 py-1.5 rounded-xl text-left text-[10.5px] font-bold flex items-center justify-between gap-2 hover:bg-indigo-50/70 text-slate-700 transition-colors"
+                                          title={`Atribuir ${t.displayName} também em ${disc.name}`}
+                                        >
+                                          <span className="flex items-center gap-2 min-w-0">
+                                            <span
+                                              className="w-2 h-2 rounded-full shrink-0"
+                                              style={{ backgroundColor: cm.swatch }}
+                                            />
+                                            <span className="truncate">
+                                              {t.displayName}{' '}
+                                              <span className="text-[9px] font-semibold text-slate-400">
+                                                ({Array.from(t.disciplines).join(', ')})
+                                              </span>
+                                            </span>
+                                          </span>
+                                          <span className="text-[9px] font-black text-indigo-600 shrink-0">
+                                            + {t.allocatedHoursTotal}h
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              })()}
+
+                              {/* Escolher qualquer servidor do RH diretamente */}
+                              {staffOptions.length > 0 && (
+                                <div className="pt-1.5 mt-1 border-t border-slate-100 px-1">
+                                  <select
+                                    defaultValue=""
+                                    onClick={e => e.stopPropagation()}
+                                    onChange={e => {
+                                      const stId = e.target.value;
+                                      const stObj = staffOptions.find(s => s.id === stId);
+                                      if (!stObj) return;
+                                      assignTeacherToDisciplineCell(
+                                        {
+                                          teacherName: stObj.name,
+                                          staffId: stObj.id,
+                                          bondType: 'EFETIVO'
+                                        },
+                                        disc.id,
+                                        cls.id
+                                      );
+                                      setActiveCellPicker(null);
+                                    }}
+                                    className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[10px] font-bold text-slate-700 outline-none"
+                                  >
+                                    <option value="">+ Outro servidor do RH...</option>
+                                    {staffOptions.map(s => (
+                                      <option key={s.id} value={s.id}>
+                                        {s.name} ({s.jobFunction || s.serverType})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
 
                               {pkgId && (
                                 <button
@@ -2181,6 +2462,23 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setIsMultiDisciplineBrush(v => !v);
+                      setIsEraserActive(false);
+                      setActiveCellPicker(null);
+                    }}
+                    title="Quando ativado, permite pintar o professor selecionado em turmas de qualquer outra disciplina (criando pacote complementar automático)"
+                    className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all ${
+                      isMultiDisciplineBrush
+                        ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                        : 'bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                    }`}
+                  >
+                    <Layers size={13} /> {isMultiDisciplineBrush ? 'Multidisciplinar: ATIVO' : 'Multidisciplinar'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       setIsEraserActive(v => !v);
                       setBrushPackageId(null);
                       setActiveCellPicker(null);
@@ -2515,6 +2813,20 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                   {(pkg.originRole || 'PROFESSOR')} → {pkg.exercisedFunction}
                                 </span>
                               )}
+                              {(() => {
+                                const tCons = teacherConsolidation.find(
+                                  t => t.key === normalizeText(pkg.teacherName)
+                                );
+                                if (!tCons || tCons.disciplines.size <= 1) return null;
+                                const others = Array.from(tCons.disciplines).filter(
+                                  dName => dName !== ds.discipline.name
+                                );
+                                return (
+                                  <span className="ml-auto px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[9px] font-black uppercase">
+                                    Multidisciplinar • Também em: {others.join(', ')} (Total {tCons.allocatedHoursTotal}/{tCons.targetHoursTotal}h)
+                                  </span>
+                                );
+                              })()}
                             </div>
                           )}
 
@@ -2684,6 +2996,11 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 {BOND_LABELS[bt].label}
                               </span>
                             ))}
+                            {t.disciplines.size > 1 && (
+                              <span className="px-2 py-0.5 rounded-md border text-[9px] font-black uppercase bg-purple-50 text-purple-700 border-purple-200">
+                                {t.disciplines.size} Disciplinas
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs font-bold text-indigo-600 mt-0.5">
                             {(Array.from(t.disciplines) as string[]).join(' • ')}
@@ -2724,6 +3041,43 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                         </div>
                       </div>
 
+                      {/* Detalhamento por disciplina do docente */}
+                      <div className="space-y-1.5 pt-1">
+                        {t.packages.map(pkgItem => {
+                          const discObj = disciplineMap.get(pkgItem.disciplineId);
+                          const st = packageStats.get(pkgItem.id);
+                          return (
+                            <div
+                              key={pkgItem.id}
+                              className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 border border-slate-100 rounded-xl text-[11px]"
+                            >
+                              <span className="font-black text-slate-800 truncate">
+                                {discObj?.name || 'Disciplina'}{' '}
+                                <span className="font-semibold text-slate-400">({pkgItem.name})</span>
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-black text-indigo-700">
+                                  {st?.allocatedHours || 0}/{pkgItem.targetHours}h
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMatrixDisciplineFilter(pkgItem.disciplineId);
+                                    setBrushPackageId(pkgItem.id);
+                                    setIsEraserActive(false);
+                                    setSubTab('matriz');
+                                  }}
+                                  className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[9px] font-black uppercase"
+                                  title="Alocar turmas desta disciplina na Matriz"
+                                >
+                                  Alocar
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {t.classrooms.length > 0 ? (
                           t.classrooms.map((item, idx) => (
@@ -2731,7 +3085,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               key={idx}
                               className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded-lg text-[10px] font-bold"
                             >
-                              {item.classroom.label} ({item.classroom.shift.slice(0, 3)}) • {item.hours}h
+                              {item.classroom.label} ({item.classroom.shift.slice(0, 3)})
+                              {t.disciplines.size > 1 ? ` • ${item.disciplineName}` : ''} • {item.hours}h
                             </span>
                           ))
                         ) : (
@@ -2740,6 +3095,36 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                           </span>
                         )}
                       </div>
+
+                      {/* Atalho direto para atribuir este professor em mais uma disciplina */}
+                      {(() => {
+                        const availableDiscs = plan.disciplines.filter(d => !t.disciplineIds.has(d.id));
+                        if (availableDiscs.length === 0) return null;
+                        return (
+                          <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
+                            <span className="text-[9px] font-black uppercase tracking-wider text-indigo-600 shrink-0">
+                              + Nova Disciplina:
+                            </span>
+                            <select
+                              defaultValue=""
+                              onChange={e => {
+                                const discId = e.target.value;
+                                if (!discId) return;
+                                handleAddDisciplineToTeacher(t, discId);
+                                e.target.value = '';
+                              }}
+                              className="flex-1 px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-[10px] font-black uppercase text-indigo-900 outline-none focus:bg-white"
+                            >
+                              <option value="">Selecionar 2ª disciplina para {t.displayName}...</option>
+                              {availableDiscs.map(d => (
+                                <option key={d.id} value={d.id}>
+                                  + {d.name} ({d.weeklyHours}h/turma)
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
