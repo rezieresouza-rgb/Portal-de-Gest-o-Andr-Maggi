@@ -3575,6 +3575,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                     packageStats={packageStats}
                     disciplineMap={disciplineMap}
                     staffOptions={staffOptions}
+                    onUpdateAtaConfig={handleUpdateAtaConfig}
+                    onUpdateRoleSlot={handleUpdateRoleSlot}
+                    onUpdatePackage={handleUpdatePackage}
                   />
                 ) : (
                   renderOfficialPrintDocument()

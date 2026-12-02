@@ -11,7 +11,8 @@ import {
   Users,
   Briefcase,
   Layers,
-  Award
+  Award,
+  Edit3
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import {
@@ -47,16 +48,23 @@ export interface PackageAllocatedStats {
   vespertinoHours: number;
 }
 
+export interface AtaRenderedLine {
+  key: string;
+  kind: 'ROLE' | 'PACKAGE';
+  parentId: string;
+  itemId: string;
+  name: string;
+  docsPhrase: string;
+  points: string;
+  afterPointsText: string;
+  text: string;
+}
+
 export interface AtaRenderedGroup {
   groupKey: string;
   groupTitle: string;
   isCargo: boolean;
-  lines: Array<{
-    key: string;
-    name: string;
-    points: string;
-    text: string;
-  }>;
+  lines: AtaRenderedLine[];
 }
 
 // =========================================================================
@@ -273,12 +281,18 @@ export const buildAssignmentAtaContent = (params: {
         const ptsPhrase = formatPointsPhrase(slot.points, cfg.showPointsPlaceholder);
         const shiftText = formatShiftWords(slot.shift);
         const notesText = slot.notes?.trim() ? ` (${slot.notes.trim()})` : '';
+        const afterPointsText = `, atribuiu para ${shiftText}${notesText};`;
         registerParticipant(fullName, `${role.roleName} (Cód. ${role.code})`, matchedStaff);
         return {
           key: `${role.id}_${slot.id}`,
+          kind: 'ROLE' as const,
+          parentId: role.id,
+          itemId: slot.id,
           name: fullName,
+          docsPhrase,
           points: slot.points || '',
-          text: `${fullName}${docsPhrase}${ptsPhrase}, atribuiu para ${shiftText}${notesText};`
+          afterPointsText,
+          text: `${fullName}${docsPhrase}${ptsPhrase}${afterPointsText}`
         };
       });
 
@@ -331,13 +345,19 @@ export const buildAssignmentAtaContent = (params: {
         }
 
         const notesText = pkg.notes?.trim() ? ` — ${pkg.notes.trim()}` : '';
+        const afterPointsText = `, ${assignmentPhrase}${notesText};`;
         registerParticipant(fullName, `Professor(a) — ${disc.name}`, matchedStaff);
 
         return {
           key: pkg.id,
+          kind: 'PACKAGE' as const,
+          parentId: disc.id,
+          itemId: pkg.id,
           name: fullName,
+          docsPhrase,
           points: pkg.points || '',
-          text: `${fullName}${docsPhrase}${ptsPhrase}, ${assignmentPhrase}${notesText};`
+          afterPointsText,
+          text: `${fullName}${docsPhrase}${ptsPhrase}${afterPointsText}`
         };
       });
 
@@ -435,6 +455,9 @@ interface AssignmentAtaDocumentProps {
   packageStats: Map<string, PackageAllocatedStats>;
   disciplineMap: Map<string, AssignmentDiscipline>;
   staffOptions?: AtaStaffDirectoryEntry[];
+  onUpdateAtaConfig?: (patch: Partial<AssignmentAtaConfig>) => void;
+  onUpdateRoleSlot?: (roleId: string, slotId: string, patch: Partial<StaffRoleSlot>) => void;
+  onUpdatePackage?: (pkgId: string, patch: Partial<AssignmentPackage>) => void;
 }
 
 export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
@@ -443,12 +466,62 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
   staffRoles,
   packageStats,
   disciplineMap,
-  staffOptions = []
+  staffOptions = [],
+  onUpdateAtaConfig,
+  onUpdateRoleSlot,
+  onUpdatePackage
 }) => {
   const ata = useMemo(
     () => buildAssignmentAtaContent({ plan, activeYear, staffRoles, packageStats, disciplineMap, staffOptions }),
     [plan, activeYear, staffRoles, packageStats, disciplineMap, staffOptions]
   );
+
+  // Congela a ordem das linhas enquanto o usuário digita a pontuação diretamente na Ata
+  // para evitar que a reordenação por maior pontuação faça o campo perder o foco.
+  const [focusedLineKey, setFocusedLineKey] = useState<string | null>(null);
+  const [frozenOrderByGroup, setFrozenOrderByGroup] = useState<Record<string, string[]>>({});
+
+  const handlePointsFocus = (lineKey: string) => {
+    setFocusedLineKey(lineKey);
+    setFrozenOrderByGroup(prev => {
+      if (Object.keys(prev).length > 0) return prev;
+      const snapshot: Record<string, string[]> = {};
+      ata.groups.forEach(g => {
+        snapshot[g.groupKey] = g.lines.map(l => l.key);
+      });
+      return snapshot;
+    });
+  };
+
+  const handlePointsBlur = (e: React.FocusEvent<HTMLInputElement>) => {
+    const next = e.relatedTarget as HTMLElement | null;
+    if (next && next.getAttribute('data-ata-points-input') === 'true') {
+      return;
+    }
+    setFocusedLineKey(null);
+    setFrozenOrderByGroup({});
+  };
+
+  const displayedGroups = useMemo(() => {
+    if (!focusedLineKey || Object.keys(frozenOrderByGroup).length === 0) {
+      return ata.groups;
+    }
+    return ata.groups.map(group => {
+      const frozenKeys = frozenOrderByGroup[group.groupKey];
+      if (!frozenKeys || frozenKeys.length === 0) return group;
+      const lineByKey = new Map<string, AtaRenderedLine>(group.lines.map(l => [l.key, l]));
+      const ordered: AtaRenderedLine[] = [];
+      frozenKeys.forEach(k => {
+        const found = lineByKey.get(k);
+        if (found) {
+          ordered.push(found);
+          lineByKey.delete(k);
+        }
+      });
+      lineByKey.forEach(remaining => ordered.push(remaining));
+      return { ...group, lines: ordered };
+    });
+  }, [ata.groups, focusedLineKey, frozenOrderByGroup]);
 
   const blankLines = Math.max(2, Math.min(20, Number(ata.cfg.signatureLinesCount) || 6));
 
@@ -496,9 +569,32 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
 
         {/* TÍTULO CENTRALIZADO DA ATA (MODELO PAS SEDUC-MT) */}
         <div className="text-center mb-5 space-y-1.5">
-          <p className="text-[13.5px] font-bold uppercase tracking-wide text-black">
-            ATA Nº {ata.cfg.ataNumber}
-          </p>
+          <div className="text-[13.5px] font-bold uppercase tracking-wide text-black flex items-center justify-center gap-1.5 flex-wrap">
+            <span>ATA Nº</span>
+            {onUpdateAtaConfig ? (
+              <>
+                <span className="inline-flex items-center gap-1 print:hidden">
+                  <input
+                    type="text"
+                    aria-label="Numeração da Ata"
+                    value={ata.cfg.ataNumber}
+                    onChange={e => onUpdateAtaConfig({ ataNumber: e.target.value })}
+                    placeholder={`001/${activeYear - 1}/PAS ${activeYear}`}
+                    title="Clique para editar a numeração da Ata diretamente na folha"
+                    style={{
+                      width: `${Math.max(20, (ata.cfg.ataNumber || '').length + 4)}ch`,
+                      minWidth: '170px',
+                      maxWidth: '100%'
+                    }}
+                    className="px-2 py-0.5 text-center text-[13.5px] font-bold uppercase tracking-wide text-black bg-indigo-50/80 hover:bg-indigo-100/80 focus:bg-white border border-dashed border-indigo-400 focus:border-solid focus:border-indigo-600 rounded-md outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all"
+                  />
+                </span>
+                <span className="hidden print:inline">{ata.cfg.ataNumber}</span>
+              </>
+            ) : (
+              <span>{ata.cfg.ataNumber}</span>
+            )}
+          </div>
           <p className="text-[13px] font-bold uppercase tracking-wide text-black">
             {ata.cfg.title}
           </p>
@@ -509,7 +605,7 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
           <p>{ata.openingParagraph}</p>
 
           {/* LISTA PREENCHIDA AUTOMATICAMENTE CONFORME ATRIBUIÇÕES */}
-          {ata.groups.length === 0 ? (
+          {displayedGroups.length === 0 ? (
             <div className="my-4 p-4 border border-dashed border-slate-300 bg-slate-50 rounded-xl text-center text-xs text-slate-500 italic font-sans print:hidden">
               Nenhuma atribuição preenchida neste recorte ainda. Ao atribuir servidores em{' '}
               <strong>Quadro de Cargos</strong> ou professores na <strong>Matriz / Pacotes</strong>, as linhas
@@ -517,16 +613,73 @@ export const AssignmentAtaDocument: React.FC<AssignmentAtaDocumentProps> = ({
             </div>
           ) : (
             <div className="space-y-3 pt-1">
-              {ata.groups.map(group => (
+              {displayedGroups.map(group => (
                 <div key={group.groupKey} className="space-y-2">
-                  {ata.groups.length > 1 && (
+                  {displayedGroups.length > 1 && (
                     <p className="font-bold text-[13px] pt-1">{group.groupTitle}:</p>
                   )}
-                  {group.lines.map(line => (
-                    <p key={line.key} className="leading-[1.6]">
-                      {line.text}
-                    </p>
-                  ))}
+                  {group.lines.map(line => {
+                    const canEditPoints =
+                      (line.kind === 'ROLE' && !!onUpdateRoleSlot) ||
+                      (line.kind === 'PACKAGE' && !!onUpdatePackage);
+
+                    if (!canEditPoints) {
+                      return (
+                        <p key={line.key} className="leading-[1.6]">
+                          {line.text}
+                        </p>
+                      );
+                    }
+
+                    const numPts = parsePointsNumeric(line.points);
+                    const unitLabel = numPts === 1 ? 'ponto' : 'pontos';
+
+                    return (
+                      <p key={line.key} className="leading-[1.75]">
+                        <span className="print:hidden">
+                          <span>
+                            {line.name}
+                            {line.docsPhrase}, com{' '}
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            data-ata-points-input="true"
+                            aria-label={`Pontuação de ${line.name}`}
+                            placeholder="pontuação"
+                            title="Digite a pontuação do(a) servidor(a) diretamente na Ata"
+                            value={line.points}
+                            onFocus={() => handlePointsFocus(line.key)}
+                            onBlur={handlePointsBlur}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            onChange={e => {
+                              const val = e.target.value;
+                              if (line.kind === 'ROLE' && onUpdateRoleSlot) {
+                                onUpdateRoleSlot(line.parentId, line.itemId, { points: val });
+                              } else if (line.kind === 'PACKAGE' && onUpdatePackage) {
+                                onUpdatePackage(line.itemId, { points: val });
+                              }
+                            }}
+                            style={{
+                              width: `${Math.max(10, (line.points || '').length + 3)}ch`,
+                              minWidth: '82px'
+                            }}
+                            className="inline-block mx-0.5 px-1.5 py-0 text-center text-[12.5px] font-bold text-black bg-amber-50 hover:bg-amber-100/90 focus:bg-white border border-dashed border-amber-400 focus:border-solid focus:border-amber-600 rounded outline-none focus:ring-2 focus:ring-amber-500/20 align-baseline transition-all placeholder:text-amber-700/65 placeholder:font-semibold placeholder:text-[10.5px] font-sans"
+                          />
+                          <span>
+                            {' '}
+                            {unitLabel}
+                            {line.afterPointsText}
+                          </span>
+                        </span>
+                        <span className="hidden print:inline">{line.text}</span>
+                      </p>
+                    );
+                  })}
                 </div>
               ))}
             </div>
@@ -699,7 +852,8 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
     setArchiveSuccess(null);
     try {
       const ataId = crypto.randomUUID();
-      const numMatch = cfg.ataNumber.match(/(\d+)/);
+      const safeAtaNumber = cfg.ataNumber.trim() || createDefaultAtaConfig(activeYear).ataNumber;
+      const numMatch = safeAtaNumber.match(/(\d+)/);
       const seqNum = numMatch ? parseInt(numMatch[1], 10) : 1;
       const yearNum = new Date(`${cfg.meetingDate}T12:00:00`).getFullYear() || activeYear - 1;
 
@@ -720,7 +874,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         id: ataId,
         number: seqNum,
         year: yearNum,
-        formatted_number: cfg.ataNumber,
+        formatted_number: safeAtaNumber,
         module_source: 'SECRETARIA',
         category: 'GESTAO_ALINHAMENTO',
         pauta_assunto: cfg.title,
@@ -763,7 +917,7 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         localStorage.setItem('portal_school_atas_v1', JSON.stringify([record, ...existingLocal]));
       } catch {}
 
-      setArchiveSuccess(`ATA Nº ${cfg.ataNumber} registrada no Livro de Atas da Secretaria!`);
+      setArchiveSuccess(`ATA Nº ${safeAtaNumber} registrada no Livro de Atas da Secretaria!`);
       setTimeout(() => setArchiveSuccess(null), 5000);
     } catch (err: any) {
       console.error('Erro ao arquivar ata:', err);
@@ -974,12 +1128,15 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
         {/* FORMULÁRIO COMPACTO DE CAMPOS DA ATA */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
           <div>
-            <label className="text-[9px] font-black uppercase text-slate-400 block mb-1">Número da Ata</label>
+            <label className="text-[9px] font-black uppercase text-indigo-600 flex items-center gap-1 mb-1">
+              <Edit3 size={10} /> Numeração da Ata (editável)
+            </label>
             <input
               type="text"
+              placeholder={`Ex: 001/${activeYear - 1}/PAS ${activeYear}`}
               value={cfg.ataNumber}
               onChange={e => onUpdateAtaConfig({ ataNumber: e.target.value })}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-black font-mono text-slate-900 outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+              className="w-full px-3 py-2 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-black font-mono text-slate-900 outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
             />
           </div>
 
@@ -1240,7 +1397,19 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
       </div>
 
       {/* PRÉ-VISUALIZAÇÃO AO VIVO DA FOLHA A4 DA ATA */}
-      <div className="bg-slate-200/70 p-4 sm:p-8 rounded-3xl border border-slate-200 overflow-x-auto">
+      <div className="bg-slate-200/70 p-4 sm:p-8 rounded-3xl border border-slate-200 overflow-x-auto space-y-3">
+        <div className="max-w-[210mm] mx-auto px-4 py-2 bg-white/85 border border-indigo-200/80 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 print:hidden">
+          <span className="flex items-center gap-1.5">
+            <Edit3 size={13} className="text-indigo-600 shrink-0" />
+            <span>
+              Edição direta na folha: clique em <strong className="text-indigo-700">ATA Nº</strong> para alterar a numeração ou digite a <strong className="text-amber-700">pontuação</strong> diretamente na linha de cada servidor.
+            </span>
+          </span>
+          <span className="text-[10px] font-bold text-slate-400 uppercase">
+            Na impressão A4 os campos saem limpos
+          </span>
+        </div>
+
         <div className="bg-white shadow-xl border border-slate-300 p-8 sm:p-12 mx-auto w-full max-w-[210mm]">
           <AssignmentAtaDocument
             plan={plan}
@@ -1249,6 +1418,9 @@ const AssignmentAtaPanel: React.FC<AssignmentAtaPanelProps> = ({
             packageStats={packageStats}
             disciplineMap={disciplineMap}
             staffOptions={staffOptions}
+            onUpdateAtaConfig={onUpdateAtaConfig}
+            onUpdateRoleSlot={onUpdateRoleSlot}
+            onUpdatePackage={onUpdatePackage}
           />
         </div>
       </div>
