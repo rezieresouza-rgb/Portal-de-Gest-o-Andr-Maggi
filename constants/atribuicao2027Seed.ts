@@ -439,7 +439,7 @@ export const createDefaultAssignmentPlan = (year: number = 2027): ClassAssignmen
     { id: 'pkg_mat_1', disciplineId: 'matematica', name: 'Pacote 1', targetHours: 24, teacherName: 'M. Andreia', bondType: 'EFETIVO', color: 'emerald' },
     { id: 'pkg_mat_2', disciplineId: 'matematica', name: 'Pacote 2', targetHours: 24, teacherName: 'Edna Matta', bondType: 'EFETIVO', color: 'cyan' },
     { id: 'pkg_mat_3', disciplineId: 'matematica', name: 'Pacote 3', targetHours: 24, teacherName: 'Elizaine', bondType: 'EFETIVO', color: 'orange' },
-    { id: 'pkg_mat_4', disciplineId: 'matematica', name: 'Pacote 4', targetHours: 24, teacherName: 'Ana Paula', bondType: 'EFETIVO', color: 'rose' },
+    { id: 'pkg_mat_4', disciplineId: 'matematica', name: 'Pacote 4', targetHours: 24, teacherName: 'Ana Paula', bondType: 'CONTRATO', color: 'rose' },
 
     // Geografia (32h totais -> 24h + 8h Residuais)
     { id: 'pkg_geo_1', disciplineId: 'geografia', name: 'Pacote 1', targetHours: 24, teacherName: 'Denielle', bondType: 'EFETIVO', color: 'lime' },

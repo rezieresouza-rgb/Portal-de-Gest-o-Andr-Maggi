@@ -74,6 +74,8 @@ interface StaffOption {
   registration: string;
   jobFunction: string;
   serverType: string;
+  entryProfile: string;
+  hasContractTerm: boolean;
   shift: string;
 }
 
@@ -105,6 +107,63 @@ const inferOriginRoleFromServerType = (serverType?: string): string => {
   return '';
 };
 
+const inferBondTypeFromStaff = (
+  staff?: Pick<StaffOption, 'entryProfile' | 'hasContractTerm'> | null
+): TeacherBondType | null => {
+  if (!staff) return null;
+  const norm = normalizeText(staff.entryProfile);
+  if (
+    norm.includes('contrat') ||
+    norm.includes('seletiv') ||
+    norm.includes('tempor') ||
+    norm.includes('emergenc') ||
+    norm.includes('prest')
+  ) {
+    return 'CONTRATO';
+  }
+  if (norm.includes('efetiv') || norm.includes('concurs') || norm.includes('estatut')) {
+    return 'EFETIVO';
+  }
+  if (staff.hasContractTerm) return 'CONTRATO';
+  return null;
+};
+
+const resolveStaffOption = (
+  rawName?: string,
+  staffId?: string,
+  list: StaffOption[] = []
+): StaffOption | null => {
+  if (!list || list.length === 0) return null;
+  if (staffId) {
+    const byId = list.find(s => String(s.id) === String(staffId));
+    if (byId) return byId;
+  }
+  const cleanNorm = normalizeText(String(rawName || '').replace(/\./g, ' '));
+  if (!cleanNorm) return null;
+
+  const exact = list.find(s => normalizeText(s.name) === cleanNorm);
+  if (exact) return exact;
+
+  const tokens = cleanNorm.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  const candidates = list.filter(s => {
+    const sTokens = normalizeText(s.name).split(/\s+/).filter(Boolean);
+    return tokens.every(tk =>
+      tk.length === 1
+        ? sTokens.some(st => st.startsWith(tk))
+        : sTokens.some(st => st === tk || st.startsWith(tk))
+    );
+  });
+
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length > 1 && tokens[0].length > 1) {
+    const firstExact = candidates.filter(s => normalizeText(s.name).startsWith(tokens[0] + ' '));
+    if (firstExact.length === 1) return firstExact[0];
+  }
+  return null;
+};
+
 const BOND_LABELS: Record<TeacherBondType, { label: string; color: string }> = {
   EFETIVO: { label: 'Efetivo', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   CONTRATO: { label: 'Contrato / Seletivo', color: 'bg-blue-50 text-blue-700 border-blue-200' },
@@ -121,6 +180,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const planVersionRef = useRef<number>(0);
   const isAutoSavingRef = useRef<boolean>(false);
+  const syncedRhBondsKeyRef = useRef<string>('');
 
   // Lista de servidores/professores do RH (tabela staff)
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([]);
@@ -169,13 +229,13 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   const [newDiscHours, setNewDiscHours] = useState<number>(2);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Carrega servidores do RH (tabela staff)
+  // Carrega servidores do RH (tabela staff) incluindo vínculo (entry_profile / contract_term)
   useEffect(() => {
     const fetchStaff = async () => {
       try {
         const { data } = await supabase
           .from('staff')
-          .select('id, name, cpf, registration, code, job_function, server_type, shift, status, role')
+          .select('id, name, cpf, registration, code, job_function, server_type, entry_profile, contract_term, shift, status, role')
           .order('name');
 
         if (data && data.length > 0) {
@@ -188,6 +248,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               registration: String(s.registration || s.code || '').trim(),
               jobFunction: String(s.job_function || s.role || '').trim(),
               serverType: String(s.server_type || '').trim(),
+              entryProfile: String(s.entry_profile || '').trim(),
+              hasContractTerm: Boolean(s.contract_term?.start || s.contract_term?.end),
               shift: String(s.shift || '').trim()
             }));
           setStaffOptions(list);
@@ -286,6 +348,57 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       cancelled = true;
     };
   }, [activeYear]);
+
+  // Reconcilia automaticamente o vínculo (Efetivo x Contrato) de todos os pacotes e cargos com o cadastro oficial do RH (staff.entry_profile)
+  useEffect(() => {
+    if (loading || staffOptions.length === 0) return;
+    const syncKey = `${activeYear}::${staffOptions.length}`;
+    if (syncedRhBondsKeyRef.current === syncKey) return;
+    syncedRhBondsKeyRef.current = syncKey;
+
+    let changed = false;
+    const nextPackages = plan.packages.map(pkg => {
+      if (!pkg.teacherName.trim()) return pkg;
+      const match = resolveStaffOption(pkg.teacherName, pkg.staffId, staffOptions);
+      if (!match) return pkg;
+      const rhBond = inferBondTypeFromStaff(match);
+      const nextBond = rhBond || pkg.bondType;
+      const nextStaffId = pkg.staffId || match.id;
+      if (nextBond !== pkg.bondType || nextStaffId !== pkg.staffId) {
+        changed = true;
+        return { ...pkg, bondType: nextBond, staffId: nextStaffId };
+      }
+      return pkg;
+    });
+
+    const currentRoles = plan.staffRoles && plan.staffRoles.length > 0 ? plan.staffRoles : [];
+    const nextRoles = currentRoles.map(role => {
+      let roleChanged = false;
+      const nextSlots = (role.slots || []).map(sl => {
+        if (!sl.staffName.trim()) return sl;
+        const match = resolveStaffOption(sl.staffName, sl.staffId, staffOptions);
+        if (!match) return sl;
+        const rhBond = inferBondTypeFromStaff(match);
+        const nextBond = rhBond || sl.bondType;
+        const nextStaffId = sl.staffId || match.id;
+        if (nextBond !== sl.bondType || nextStaffId !== sl.staffId) {
+          roleChanged = true;
+          changed = true;
+          return { ...sl, bondType: nextBond, staffId: nextStaffId };
+        }
+        return sl;
+      });
+      return roleChanged ? { ...role, slots: nextSlots } : role;
+    });
+
+    if (changed) {
+      mutatePlan(prev => ({
+        ...prev,
+        packages: nextPackages,
+        staffRoles: currentRoles.length > 0 ? nextRoles : prev.staffRoles
+      }));
+    }
+  }, [loading, activeYear, staffOptions, plan.packages, plan.staffRoles]);
 
   // Helper para atualizar o plano localmente + backup imediato em localStorage
   const mutatePlan = (updater: (prev: ClassAssignmentPlan) => ClassAssignmentPlan) => {
@@ -742,17 +855,22 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             slots: (r.slots || []).map(sl => {
               if (sl.id !== slotId) return sl;
               const merged = { ...sl, ...patch };
-              // Se o nome selecionado bater com um servidor do RH, vincula ID, turno e cargo de origem automaticamente
+              // Se o nome selecionado bater com um servidor do RH, vincula ID, vínculo (Efetivo/Contrato), turno e cargo de origem automaticamente
               if (patch.staffName !== undefined) {
-                const match = staffOptions.find(so => normalizeText(so.name) === normalizeText(patch.staffName));
+                const match = resolveStaffOption(patch.staffName, undefined, staffOptions);
                 if (match) {
                   merged.staffId = match.id;
                   const shUp = match.shift.toUpperCase();
                   if (shUp === 'MATUTINO' || shUp === 'VESPERTINO' || shUp === 'INTEGRAL') {
                     merged.shift = shUp;
                   }
-                  if (merged.bondType === 'A_DEFINIR') {
-                    merged.bondType = 'EFETIVO';
+                  if (patch.bondType === undefined) {
+                    const rhBond = inferBondTypeFromStaff(match);
+                    if (rhBond) {
+                      merged.bondType = rhBond;
+                    } else if (merged.bondType === 'A_DEFINIR') {
+                      merged.bondType = 'EFETIVO';
+                    }
                   }
                   if (patch.originRole === undefined && !sl.originRole) {
                     const inferred = inferOriginRoleFromServerType(match.serverType);
@@ -910,7 +1028,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
             inferredOrigin && inferredOrigin.toUpperCase() !== role.roleName.toUpperCase()
               ? inferredOrigin
               : sl.originRole,
-          bondType: 'EFETIVO' as TeacherBondType,
+          bondType: (inferBondTypeFromStaff(chosen) || 'A_DEFINIR') as TeacherBondType,
           shift: (shUp === 'MATUTINO' || shUp === 'VESPERTINO' || shUp === 'INTEGRAL' ? shUp : sl.shift) as AssignmentShift | 'INTEGRAL'
         };
       });
@@ -1083,14 +1201,25 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         sameTeacherAnyPkg?.color ||
         PACKAGE_COLOR_PALETTE[(nextPackages.length + discCount) % PACKAGE_COLOR_PALETTE.length].id;
 
+      const matchedRh = resolveStaffOption(
+        cleanName,
+        teacher.staffId || sameTeacherAnyPkg?.staffId,
+        staffOptions
+      );
+      const resolvedBond: TeacherBondType =
+        inferBondTypeFromStaff(matchedRh) ||
+        teacher.bondType ||
+        sameTeacherAnyPkg?.bondType ||
+        'A_DEFINIR';
+
       const newPkg: AssignmentPackage = {
         id: `pkg_${disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         disciplineId,
         name: isAdditional ? 'Aulas Adicionais' : `Pacote ${discCount + 1} (Compl.)`,
         targetHours: weeklyHours,
         teacherName: cleanName,
-        staffId: teacher.staffId || sameTeacherAnyPkg?.staffId,
-        bondType: teacher.bondType || sameTeacherAnyPkg?.bondType || 'EFETIVO',
+        staffId: matchedRh?.id || teacher.staffId || sameTeacherAnyPkg?.staffId,
+        bondType: resolvedBond,
         color: colorId,
         originRole: teacher.originRole || sameTeacherAnyPkg?.originRole,
         exercisedFunction: teacher.exercisedFunction || sameTeacherAnyPkg?.exercisedFunction,
@@ -1140,11 +1269,14 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         ? discStat.plannedResidualHours
         : discStat?.discipline.weeklyHours || 4;
 
-    const primaryBond: TeacherBondType = teacher.bondTypes.has('EFETIVO')
-      ? 'EFETIVO'
-      : teacher.bondTypes.has('CONTRATO')
+    const matchedRh = resolveStaffOption(teacher.displayName, teacher.staffId, staffOptions);
+    const primaryBond: TeacherBondType =
+      inferBondTypeFromStaff(matchedRh) ||
+      (teacher.bondTypes.has('CONTRATO')
         ? 'CONTRATO'
-        : 'EFETIVO';
+        : teacher.bondTypes.has('EFETIVO')
+          ? 'EFETIVO'
+          : 'A_DEFINIR');
 
     const newPkg: AssignmentPackage = {
       id: `pkg_${disciplineId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1152,7 +1284,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       name: isAdditional ? 'Aulas Adicionais' : `Pacote ${existingInDisc.length + 1} (Compl.)`,
       targetHours: suggestedHours,
       teacherName: teacher.displayName,
-      staffId: teacher.staffId,
+      staffId: matchedRh?.id || teacher.staffId,
       bondType: primaryBond,
       color: teacher.color,
       originRole: teacher.originRole,
@@ -1352,15 +1484,21 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   const handleUpdatePackage = (pkgId: string, patch: Partial<AssignmentPackage>) => {
     mutatePlan(prev => {
       let enrichedPatch = { ...patch };
-      // Se o professor informado já possui pacote em outra disciplina, mantém cor e vínculo consistentes
+      // Se o professor informado já possui pacote em outra disciplina ou cadastro no RH, mantém cor e vínculo consistentes
       if (patch.teacherName && patch.teacherName.trim()) {
         const normName = normalizeText(patch.teacherName);
         const sibling = prev.packages.find(
           p => p.id !== pkgId && normalizeText(p.teacherName) === normName
         );
+        const matchedRh = resolveStaffOption(patch.teacherName, patch.staffId || sibling?.staffId, staffOptions);
+        const rhBond = inferBondTypeFromStaff(matchedRh);
+        if (matchedRh) {
+          if (patch.staffId === undefined) enrichedPatch.staffId = matchedRh.id;
+          if (rhBond) enrichedPatch.bondType = rhBond;
+        }
         if (sibling) {
           if (patch.color === undefined) enrichedPatch.color = sibling.color;
-          if (patch.staffId === undefined && sibling.staffId) enrichedPatch.staffId = sibling.staffId;
+          if (enrichedPatch.staffId === undefined && sibling.staffId) enrichedPatch.staffId = sibling.staffId;
           if (patch.originRole === undefined && sibling.originRole) enrichedPatch.originRole = sibling.originRole;
           if (patch.exercisedFunction === undefined && sibling.exercisedFunction) {
             enrichedPatch.exercisedFunction = sibling.exercisedFunction;
@@ -1590,13 +1728,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
           if (disc) {
             const colorIdx = parsedPackages.length % PACKAGE_COLOR_PALETTE.length;
+            const matchedRh = teacherName ? resolveStaffOption(teacherName, undefined, staffOptions) : null;
             parsedPackages.push({
               id: `pkg_imp_${parsedPackages.length + 1}_${Date.now()}`,
               disciplineId: disc.id,
               name: pkgName,
               targetHours,
               teacherName,
-              bondType: teacherName ? 'EFETIVO' : 'A_DEFINIR',
+              staffId: matchedRh?.id,
+              bondType: teacherName ? (inferBondTypeFromStaff(matchedRh) || 'A_DEFINIR') : 'A_DEFINIR',
               color: PACKAGE_COLOR_PALETTE[colorIdx].id
             });
           }
@@ -2831,16 +2971,13 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 value={pkg.teacherName}
                                 onChange={e => {
                                   const val = e.target.value;
-                                  const matched = staffOptions.find(
-                                    s => normalizeText(s.name) === normalizeText(val)
-                                  );
+                                  const matched = resolveStaffOption(val, undefined, staffOptions);
+                                  const rhBond = inferBondTypeFromStaff(matched);
                                   handleUpdatePackage(pkg.id, {
                                     teacherName: val,
                                     staffId: matched?.id,
                                     bondType: val.trim()
-                                      ? pkg.bondType === 'A_DEFINIR'
-                                        ? 'EFETIVO'
-                                        : pkg.bondType
+                                      ? rhBond || pkg.bondType
                                       : 'A_DEFINIR'
                                   });
                                 }}
@@ -2862,7 +2999,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               <datalist id={`staff-list-${pkg.id}`}>
                                 {staffOptions.map(stOpt => (
                                   <option key={stOpt.id} value={stOpt.name}>
-                                    {stOpt.jobFunction || stOpt.serverType}
+                                    {[stOpt.entryProfile, stOpt.jobFunction || stOpt.serverType].filter(Boolean).join(' • ')}
                                   </option>
                                 ))}
                               </datalist>
@@ -4505,11 +4642,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 points: t.points,
                                 originRole: t.originRole,
                                 exercisedFunction: t.exercisedFunction,
-                                bondType: t.bondTypes.has('EFETIVO')
-                                  ? 'EFETIVO'
-                                  : t.bondTypes.has('CONTRATO')
+                                bondType:
+                                  inferBondTypeFromStaff(
+                                    resolveStaffOption(t.displayName, t.staffId, staffOptions)
+                                  ) ||
+                                  (t.bondTypes.has('CONTRATO')
                                     ? 'CONTRATO'
-                                    : 'EFETIVO'
+                                    : t.bondTypes.has('EFETIVO')
+                                      ? 'EFETIVO'
+                                      : 'A_DEFINIR')
                               },
                               pickerDisc.id,
                               pickerCls.id,
@@ -4556,32 +4697,44 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       Outros Professores / Servidores do RH
                     </span>
                     <div className="space-y-1 max-h-40 overflow-y-auto custom-scrollbar">
-                      {rhCandidates.slice(0, 25).map(s => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => {
-                            assignTeacherToDisciplineCell(
-                              {
-                                teacherName: s.name,
-                                staffId: s.id,
-                                bondType: 'EFETIVO'
-                              },
-                              pickerDisc.id,
-                              pickerCls.id,
-                              false,
-                              cellPickerAssignAsAdditional
-                            );
-                            setActiveCellPicker(null);
-                          }}
-                          className="w-full px-3 py-1.5 rounded-xl text-left text-[11px] font-bold flex items-center justify-between gap-2 hover:bg-emerald-50 border border-transparent hover:border-emerald-200 text-slate-700 transition-all"
-                        >
-                          <span className="truncate uppercase">{s.name}</span>
-                          <span className="text-[9px] font-bold text-slate-400 shrink-0 uppercase">
-                            {s.jobFunction || s.serverType}
-                          </span>
-                        </button>
-                      ))}
+                      {rhCandidates.slice(0, 25).map(s => {
+                        const rhBond = inferBondTypeFromStaff(s);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => {
+                              assignTeacherToDisciplineCell(
+                                {
+                                  teacherName: s.name,
+                                  staffId: s.id,
+                                  bondType: rhBond || 'A_DEFINIR'
+                                },
+                                pickerDisc.id,
+                                pickerCls.id,
+                                false,
+                                cellPickerAssignAsAdditional
+                              );
+                              setActiveCellPicker(null);
+                            }}
+                            className="w-full px-3 py-1.5 rounded-xl text-left text-[11px] font-bold flex items-center justify-between gap-2 hover:bg-emerald-50 border border-transparent hover:border-emerald-200 text-slate-700 transition-all"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span className="truncate uppercase">{s.name}</span>
+                              {rhBond && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded border text-[8px] font-black uppercase shrink-0 ${BOND_LABELS[rhBond].color}`}
+                                >
+                                  {rhBond === 'CONTRATO' ? 'Contrato' : 'Efetivo'}
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-[9px] font-bold text-slate-400 shrink-0 uppercase">
+                              {s.jobFunction || s.serverType}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
