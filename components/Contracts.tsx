@@ -3766,7 +3766,7 @@ const Contracts: React.FC = () => {
           </div>
         </div>
         <div className="flex-1 overflow-y-auto p-12 bg-gray-50 text-gray-900">
-          <div id="consumption-statement-printable" className="bg-white p-10 shadow-sm border border-gray-100 mx-auto max-w-[210mm] min-h-[297mm] text-gray-900 font-sans flex flex-col">
+          <div id="consumption-statement-printable" className="bg-white p-10 shadow-sm border border-gray-100 mx-auto max-w-[210mm] text-gray-900 font-sans flex flex-col">
             <style>{`
               #consumption-statement-printable table {
                 page-break-inside: auto;
@@ -3882,18 +3882,8 @@ const Contracts: React.FC = () => {
               </div>
             )}
 
-            <div className="mt-auto pt-8 border-t-2 border-gray-100 avoid-break" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-              <p className="text-[8px] font-bold text-gray-400 uppercase text-center mb-6">Este documento certifica o fechamento de guias de recebimento e consumo do contrato administrativo nº {selectedContract.number} no período discriminado acima.</p>
-              <div className="grid grid-cols-2 gap-12">
-                <div className="text-center pt-6 border-t border-gray-400">
-                  <p className="text-[10px] font-black uppercase leading-tight">{selectedContract.supplierName}</p>
-                  <p className="text-[8px] font-bold text-gray-400 uppercase">Representante Legal (Fornecedor)</p>
-                </div>
-                <div className="text-center pt-6 border-t border-gray-400">
-                  <p className="text-[10px] font-black uppercase">ESCOLA ESTADUAL CÍVICO-MILITAR ANDRÉ ANTÔNIO MAGGI</p>
-                  <p className="text-[8px] font-bold text-gray-400 uppercase">Gestor Escolar / CDCE</p>
-                </div>
-              </div>
+            <div className="mt-6 pt-5 border-t-2 border-gray-100 avoid-break" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+              <p className="text-[8px] font-bold text-gray-400 uppercase text-center">Este documento certifica o fechamento de guias de recebimento e consumo do contrato administrativo nº {selectedContract.number} no período discriminado acima.</p>
             </div>
           </div>
         </div>
