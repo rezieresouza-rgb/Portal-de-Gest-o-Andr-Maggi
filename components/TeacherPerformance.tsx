@@ -51,6 +51,7 @@ import { AttendanceRecord, ClassroomOccurrence, User as UserType } from '../type
 import { supabase } from '../supabaseClient';
 import { SCHOOL_CLASSES } from '../constants/initialData';
 import { analyzeClassroomPerformanceWithAI, analyzeIndividualStudentWithAI } from '../geminiService';
+import { computeSubjectAverages } from '../utils/seducGrades';
 
 interface TeacherPerformanceProps {
   user: UserType;
@@ -84,6 +85,7 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
   const [aiInsight, setAiInsight] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [riskTableFilter, setRiskTableFilter] = useState<'ALL_RISK' | 'RECOVERY_MA' | 'RECOVERY_MF'>('ALL_RISK');
 
   // Carregar dados completos da turma
   const fetchData = async () => {
@@ -227,7 +229,7 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
   // Cálculos Estatísticos 360°
   const analytics = useMemo(() => {
     // 1. Estatísticas de Notas
-    const studentGradesMap: Record<string, { name: string; finalScores: number[]; regularScores: number[]; isPaed: boolean; details: any[] }> = {};
+    const studentGradesMap: Record<string, { name: string; registration?: string; finalScores: number[]; regularScores: number[]; isPaed: boolean; details: any[] }> = {};
     students.forEach(s => {
       studentGradesMap[s.id] = {
         name: (s.name || '').trim(),
@@ -424,6 +426,9 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
         b3: number | null;
         b4: number | null;
         annualAverage: number | null;
+        seducMF: number | null;
+        isRecoveryMA: boolean;
+        isFinalExamMF: boolean;
         trend: 'UP' | 'DOWN' | 'STABLE' | 'NONE';
         status: 'APROVADO' | 'RECOMPOSICAO' | 'PENDENTE';
       }[];
@@ -431,6 +436,20 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
       approvedSubjectsCount: number;
       recompSubjectsCount: number;
       pendingSubjectsCount: number;
+      failingSubjects: {
+        subject: string;
+        annualAverage: number | null;
+        seducMF: number | null;
+        isRecoveryMA: boolean;
+        isFinalExamMF: boolean;
+      }[];
+      finalExamSubjects: {
+        subject: string;
+        annualAverage: number | null;
+        seducMF: number | null;
+        isRecoveryMA: boolean;
+        isFinalExamMF: boolean;
+      }[];
     }[] = [];
 
     // Consolidar Aluno a Aluno
@@ -472,10 +491,7 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
         const v3 = b3Grade && typeof b3Grade.score === 'number' && !isNaN(b3Grade.score) ? b3Grade.score : null;
         const v4 = b4Grade && typeof b4Grade.score === 'number' && !isNaN(b4Grade.score) ? b4Grade.score : null;
 
-        const valid = [v1, v2, v3, v4].filter((v): v is number => v !== null);
-        const annualAverage = valid.length > 0
-          ? Number((valid.reduce((a, b) => a + b, 0) / valid.length).toFixed(1))
-          : null;
+        const { ma: annualAverage, mf: seducMF, isRecoveryMA, isFinalExamMF } = computeSubjectAverages([v1, v2, v3, v4]);
 
         let trend: 'UP' | 'DOWN' | 'STABLE' | 'NONE' = 'NONE';
         if (v4 !== null && v3 !== null) {
@@ -494,7 +510,7 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
 
         let status: 'APROVADO' | 'RECOMPOSICAO' | 'PENDENTE' = 'PENDENTE';
         if (annualAverage !== null) {
-          status = annualAverage >= 6.0 ? 'APROVADO' : 'RECOMPOSICAO';
+          status = isRecoveryMA ? 'RECOMPOSICAO' : 'APROVADO';
         }
 
         return {
@@ -504,6 +520,9 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
           b3: v3,
           b4: v4,
           annualAverage,
+          seducMF,
+          isRecoveryMA,
+          isFinalExamMF,
           trend,
           status
         };
@@ -517,6 +536,8 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
       const approvedSubjectsCount = annualMatrix.filter(m => m.status === 'APROVADO').length;
       const recompSubjectsCount = annualMatrix.filter(m => m.status === 'RECOMPOSICAO').length;
       const pendingSubjectsCount = annualMatrix.filter(m => m.status === 'PENDENTE').length;
+      const failingSubjects = annualMatrix.filter(m => m.isRecoveryMA);
+      const finalExamSubjects = annualMatrix.filter(m => m.isFinalExamMF);
 
       const bimsInfo = allBimsByStudent[s.id] || { b1: [], b2: [], b3: [], b4: [] };
       const avgB1 = bimsInfo.b1.length > 0 ? Number((bimsInfo.b1.reduce((a, b) => a + b, 0) / bimsInfo.b1.length).toFixed(1)) : null;
@@ -559,7 +580,9 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
         annualGeneralAverage,
         approvedSubjectsCount,
         recompSubjectsCount,
-        pendingSubjectsCount
+        pendingSubjectsCount,
+        failingSubjects,
+        finalExamSubjects
       });
     });
 
@@ -590,7 +613,7 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
       .slice(0, 5);
 
     const atRiskStudents = [...studentSummary]
-      .filter(s => (s.average > 0 && s.average < 6.0) || s.presenceRate < 85 || s.occurrencesCount > 0)
+      .filter(s => (s.average > 0 && s.average < 6.0) || s.recompSubjectsCount > 0 || s.presenceRate < 85 || s.occurrencesCount > 0)
       .sort((a, b) => {
         return (a.average + (a.presenceRate / 20)) - (b.average + (b.presenceRate / 20));
       });
@@ -697,12 +720,40 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
     }
   };
 
+  const recoveryCounts = useMemo(() => {
+    if (!analytics) return { maCount: 0, mfCount: 0 };
+    const filterBySubject = (list: any[]) =>
+      selectedSubject === 'TODAS DISCIPLINAS'
+        ? list
+        : list.filter(m => m.subject === selectedSubject);
+
+    const maCount = analytics.studentSummary.filter(s => filterBySubject(s.failingSubjects || []).length > 0).length;
+    const mfCount = analytics.studentSummary.filter(s => filterBySubject(s.finalExamSubjects || []).length > 0).length;
+    return { maCount, mfCount };
+  }, [analytics, selectedSubject]);
+
   const filteredRiskStudents = useMemo(() => {
     if (!analytics) return [];
-    return analytics.atRiskStudents.filter(s =>
+    const filterBySubject = (list: any[]) =>
+      selectedSubject === 'TODAS DISCIPLINAS'
+        ? list
+        : list.filter(m => m.subject === selectedSubject);
+
+    let baseList = analytics.atRiskStudents;
+    if (riskTableFilter === 'RECOVERY_MA') {
+      baseList = [...analytics.studentSummary]
+        .filter(s => filterBySubject(s.failingSubjects || []).length > 0)
+        .sort((a, b) => filterBySubject(b.failingSubjects || []).length - filterBySubject(a.failingSubjects || []).length || a.name.localeCompare(b.name, 'pt-BR'));
+    } else if (riskTableFilter === 'RECOVERY_MF') {
+      baseList = [...analytics.studentSummary]
+        .filter(s => filterBySubject(s.finalExamSubjects || []).length > 0)
+        .sort((a, b) => filterBySubject(b.finalExamSubjects || []).length - filterBySubject(a.finalExamSubjects || []).length || a.name.localeCompare(b.name, 'pt-BR'));
+    }
+
+    return baseList.filter(s =>
       s.name.toLowerCase().includes(searchTerm.toLowerCase())
     );
-  }, [analytics, searchTerm]);
+  }, [analytics, searchTerm, riskTableFilter, selectedSubject]);
 
   return (
     <div className="space-y-8 animate-in fade-in duration-500 pb-20">
@@ -1671,6 +1722,43 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
                 </div>
               </div>
 
+              {/* PÍLULAS DE FILTRO DE RECUPERAÇÃO */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRiskTableFilter('ALL_RISK')}
+                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border ${
+                    riskTableFilter === 'ALL_RISK'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Todos em Risco ({analytics.atRiskStudents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRiskTableFilter('RECOVERY_MA')}
+                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border ${
+                    riskTableFilter === 'RECOVERY_MA'
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                      : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                  }`}
+                >
+                  🚨 Em Recuperação — MA &lt; 6,0 ({recoveryCounts.maCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRiskTableFilter('RECOVERY_MF')}
+                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border ${
+                    riskTableFilter === 'RECOVERY_MF'
+                      ? 'bg-orange-600 text-white border-orange-700 shadow-sm'
+                      : 'bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-100'
+                  }`}
+                >
+                  📋 Prova Final SEDUC — MF &lt; 6,0 ({recoveryCounts.mfCount})
+                </button>
+              </div>
+
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -1689,16 +1777,36 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
                         const isGradeRisk = s.average > 0 && s.average < 6.0;
                         const isPresenceRisk = s.presenceRate < 85;
                         const isOccRisk = s.occurrencesCount > 0;
+                        const visibleRecoverySubjects = (riskTableFilter === 'RECOVERY_MF' ? (s.finalExamSubjects || []) : (s.failingSubjects || []))
+                          .filter((m: any) => selectedSubject === 'TODAS DISCIPLINAS' || m.subject === selectedSubject);
 
                         return (
                           <tr key={s.id} className="hover:bg-slate-50/70 transition-all group">
                             <td className="px-4 py-3">
-                              <div className="flex items-center gap-2">
-                                <span className="font-black text-slate-900 uppercase">{s.name}</span>
-                                {s.isPaed && (
-                                  <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 font-black rounded text-[8px] uppercase">
-                                    ♿ PAEDE
-                                  </span>
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-black text-slate-900 uppercase">{s.name}</span>
+                                  {s.isPaed && (
+                                    <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 font-black rounded text-[8px] uppercase">
+                                      ♿ PAEDE
+                                    </span>
+                                  )}
+                                </div>
+                                {visibleRecoverySubjects.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {visibleRecoverySubjects.map((m: any) => (
+                                      <span
+                                        key={m.subject}
+                                        className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase border ${
+                                          m.isFinalExamMF
+                                            ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                            : 'bg-amber-100 text-amber-900 border-amber-200'
+                                        }`}
+                                      >
+                                        {m.subject}: {Number(m.annualAverage).toFixed(2)} (MF {Number(m.seducMF).toFixed(1)})
+                                      </span>
+                                    ))}
+                                  </div>
                                 )}
                               </div>
                             </td>
@@ -1742,8 +1850,12 @@ const TeacherPerformance: React.FC<TeacherPerformanceProps> = ({ user }) => {
                       })
                     ) : (
                       <tr>
-                        <td colSpan={5} className="py-8 text-center text-slate-400 text-xs font-bold uppercase tracking-widest">
-                          Nenhum estudante em situação de risco nesta turma! Parabéns!
+                        <td colSpan={6} className="py-8 text-center text-slate-400 text-xs font-bold uppercase tracking-widest">
+                          {riskTableFilter === 'RECOVERY_MF'
+                            ? 'Nenhum estudante em Prova Final SEDUC (MF < 6,0) nesta turma!'
+                            : riskTableFilter === 'RECOVERY_MA'
+                              ? 'Nenhum estudante com Média Anual abaixo de 6,0 nesta turma!'
+                              : 'Nenhum estudante em situação de risco nesta turma! Parabéns!'}
                         </td>
                       </tr>
                     )}

@@ -29,7 +29,9 @@ import {
   Activity,
   ArrowUpRight,
   ArrowDownRight,
-  Minus
+  Minus,
+  RotateCcw,
+  BookOpen
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -44,6 +46,7 @@ import { supabase } from '../supabaseClient';
 import { User as UserType } from '../types';
 import { SCHOOL_CLASSES, INITIAL_STUDENTS } from '../constants/initialData';
 import { generateCoordinationClassCouncilWithAI, analyzeIndividualStudentWithAI } from '../geminiService';
+import { computeSubjectAverages } from '../utils/seducGrades';
 
 interface CoordinationRiskRadarProps {
   user?: UserType;
@@ -60,7 +63,19 @@ const PROFICIENCY_COLORS = {
   'ABAIXO': '#EF4444'    // Vermelho
 };
 
-export type RiskFilterType = 'ALL' | 'CRITICAL' | 'GRADES' | 'ATTENDANCE' | 'PAEDE' | 'EDUCARTE' | 'EVOLVING' | 'DECLINING' | 'NO_GRADES';
+export type RiskFilterType =
+  | 'ALL'
+  | 'RECOVERY'
+  | 'ACTIVE_ONLY'
+  | 'TRANSFERRED'
+  | 'CRITICAL'
+  | 'GRADES'
+  | 'ATTENDANCE'
+  | 'PAEDE'
+  | 'EDUCARTE'
+  | 'EVOLVING'
+  | 'DECLINING'
+  | 'NO_GRADES';
 
 const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
   user,
@@ -72,12 +87,14 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
   const [selectedClass, setSelectedClass] = useState<string>('TODAS');
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
   const [riskFilter, setRiskFilter] = useState<RiskFilterType>('ALL');
+  const [recoveryMode, setRecoveryMode] = useState<'RAW_MA' | 'SEDUC_MF'>('RAW_MA');
+  const [recoverySubject, setRecoverySubject] = useState<string>('TODAS');
   const [searchTerm, setSearchTerm] = useState('');
   
   const [students, setStudents] = useState<any[]>([]);
   const [classBottlenecks, setClassBottlenecks] = useState<{ subject: string; failingCount: number; percentage: number }[]>([]);
   const [selectedBottleneck, setSelectedBottleneck] = useState<{ subject: string; failingCount: number; percentage: number } | null>(null);
-  const [classEvolution, setClassEvolution] = useState<{ b1: number | null; b2: number | null; b3: number | null }>({ b1: null, b2: null, b3: null });
+  const [classEvolution, setClassEvolution] = useState<{ b1: number | null; b2: number | null; b3: number | null; b4: number | null }>({ b1: null, b2: null, b3: null, b4: null });
   const [loading, setLoading] = useState(true);
 
   // Sincronizar com filtros globais do cabeçalho
@@ -92,6 +109,14 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
       setSearchTerm(globalFilterStudent || '');
     }
   }, [globalFilterStudent]);
+
+  useEffect(() => {
+    if (globalFilterSubject) {
+      setRecoverySubject(globalFilterSubject);
+    } else {
+      setRecoverySubject('TODAS');
+    }
+  }, [globalFilterSubject, selectedClass]);
 
   // Modal Ficha 360° do Aluno
   const [selectedStudent, setSelectedStudent] = useState<any | null>(null);
@@ -187,7 +212,7 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
         let page = 0;
         const pageSize = 1000;
         let hasMore = true;
-        while (hasMore && page < 25) {
+        while (hasMore && page < 40) {
           const { data: pageGrades } = await supabase
             .from('grades')
             .select('assessment_id, student_id, student_code, student_name, score')
@@ -308,14 +333,15 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
               else if (g.bimestre === '4º BIMESTRE') entry.b4 = g.score;
             }
 
-            const gradesHistory: { subject: string; b1: number | null; b2: number | null; b3: number | null; b4: number | null; score: number }[] = [];
-            const failingSubjects: { subject: string; score: number }[] = [];
+            const gradesHistory: { subject: string; b1: number | null; b2: number | null; b3: number | null; b4: number | null; score: number; mf: number; hasB4: boolean }[] = [];
+            const failingSubjects: { subject: string; score: number; mf: number; hasB4: boolean }[] = [];
+            const finalExamSubjects: { subject: string; score: number; mf: number; hasB4: boolean }[] = [];
 
             subjectMap.forEach((bims, subject) => {
-              const validScores = [bims.b1, bims.b2, bims.b3, bims.b4].filter((v): v is number => v !== null);
-              const subjectAvg = validScores.length > 0 
-                ? Number((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(1))
-                : 0;
+              const { ma, mf, isRecoveryMA, isFinalExamMF } = computeSubjectAverages([bims.b1, bims.b2, bims.b3, bims.b4]);
+              const subjectAvg = ma ?? 0;
+              const subjectMf = mf ?? 0;
+              const hasB4 = bims.b4 !== null;
 
               gradesHistory.push({
                 subject,
@@ -323,13 +349,22 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
                 b2: bims.b2,
                 b3: bims.b3,
                 b4: bims.b4,
-                score: subjectAvg
+                score: subjectAvg,
+                mf: subjectMf,
+                hasB4
               });
 
-              if (subjectAvg > 0 && subjectAvg < 6.0) {
-                failingSubjects.push({ subject, score: subjectAvg });
+              if (isRecoveryMA) {
+                failingSubjects.push({ subject, score: subjectAvg, mf: subjectMf, hasB4 });
+              }
+              if (isFinalExamMF) {
+                finalExamSubjects.push({ subject, score: subjectAvg, mf: subjectMf, hasB4 });
               }
             });
+
+            gradesHistory.sort((a, b) => a.subject.localeCompare(b.subject, 'pt-BR'));
+            failingSubjects.sort((a, b) => a.score - b.score);
+            finalExamSubjects.sort((a, b) => a.mf - b.mf || a.score - b.score);
 
             // Médias bimestrais gerais do aluno
             const b1List = studentGrades.filter(g => g.bimestre === '1º BIMESTRE').map(g => g.score);
@@ -403,13 +438,15 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
               avgB1,
               avgB2,
               avgB3,
+              avgB4,
               presenceRate,
               absencesCount: absences,
               occurrencesCount: 0,
               riskLevel,
               trend,
               gradesHistory,
-              failingSubjects
+              failingSubjects,
+              finalExamSubjects
             };
           })
         : [];
@@ -427,11 +464,13 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
         const classB1 = activeClassStudents.map(s => s.avgB1).filter((v): v is number => v !== null);
         const classB2 = activeClassStudents.map(s => s.avgB2).filter((v): v is number => v !== null);
         const classB3 = activeClassStudents.map(s => s.avgB3).filter((v): v is number => v !== null);
+        const classB4 = activeClassStudents.map(s => s.avgB4).filter((v): v is number => v !== null);
 
         setClassEvolution({
           b1: classB1.length > 0 ? Number((classB1.reduce((a, b) => a + b, 0) / classB1.length).toFixed(1)) : null,
           b2: classB2.length > 0 ? Number((classB2.reduce((a, b) => a + b, 0) / classB2.length).toFixed(1)) : null,
           b3: classB3.length > 0 ? Number((classB3.reduce((a, b) => a + b, 0) / classB3.length).toFixed(1)) : null,
+          b4: classB4.length > 0 ? Number((classB4.reduce((a, b) => a + b, 0) / classB4.length).toFixed(1)) : null,
         });
 
         // Contagem de insucessos por disciplina na turma
@@ -454,7 +493,7 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
         setClassBottlenecks(bottlenecks);
       } else {
         setClassBottlenecks([]);
-        setClassEvolution({ b1: null, b2: null, b3: null });
+        setClassEvolution({ b1: null, b2: null, b3: null, b4: null });
       }
 
     } catch (e) {
@@ -489,10 +528,47 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
       .sort((a, b) => (a.score ?? 0) - (b.score ?? 0));
   }, [selectedBottleneck, students, selectedClass]);
 
+  // Resumo independente de alunos ativos em recuperação (MA < 6,0 e Prova Final SEDUC MF < 6,0)
+  const recoverySummary = useMemo(() => {
+    const activeInScope = students.filter(
+      s => (selectedClass === 'TODAS' || s.className === selectedClass) && !s.isTransferred && s.hasGrades
+    );
+    const maStudents = activeInScope.filter(s => (s.failingSubjects?.length || 0) > 0);
+    const mfStudents = activeInScope.filter(s => (s.finalExamSubjects?.length || 0) > 0);
+
+    const subjectCountsMap: Record<string, number> = {};
+    const targetList = recoveryMode === 'SEDUC_MF' ? mfStudents : maStudents;
+    targetList.forEach(st => {
+      const subs = recoveryMode === 'SEDUC_MF' ? (st.finalExamSubjects || []) : (st.failingSubjects || []);
+      subs.forEach((f: any) => {
+        subjectCountsMap[f.subject] = (subjectCountsMap[f.subject] || 0) + 1;
+      });
+    });
+
+    const subjects = Object.entries(subjectCountsMap)
+      .map(([subject, count]) => ({ subject, count }))
+      .sort((a, b) => b.count - a.count || a.subject.localeCompare(b.subject, 'pt-BR'));
+
+    return {
+      maCount: maStudents.length,
+      mfCount: mfStudents.length,
+      subjects,
+    };
+  }, [students, selectedClass, recoveryMode]);
+
   const filteredStudents = useMemo(() => {
-    return students
+    const result = students
       .filter(s => selectedClass === 'TODAS' || s.className === selectedClass)
       .filter(s => {
+        if (riskFilter === 'RECOVERY') {
+          if (s.isTransferred || !s.hasGrades) return false;
+          const list = recoveryMode === 'SEDUC_MF' ? (s.finalExamSubjects || []) : (s.failingSubjects || []);
+          if (list.length === 0) return false;
+          if (recoverySubject !== 'TODAS') {
+            return list.some((f: any) => f.subject === recoverySubject);
+          }
+          return true;
+        }
         if (riskFilter === 'ACTIVE_ONLY') return !s.isTransferred;
         if (riskFilter === 'TRANSFERRED') return s.isTransferred;
         if (riskFilter === 'NO_GRADES') return !s.hasGrades && !s.isTransferred;
@@ -511,7 +587,21 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
         (s.registration || '').includes(searchTerm) ||
         (s.educarte?.instrument || '').toLowerCase().includes(searchTerm.toLowerCase())
       );
-  }, [students, selectedClass, riskFilter, searchTerm]);
+
+    if (riskFilter === 'RECOVERY') {
+      return [...result].sort((a, b) => {
+        const listA = recoveryMode === 'SEDUC_MF' ? (a.finalExamSubjects || []) : (a.failingSubjects || []);
+        const listB = recoveryMode === 'SEDUC_MF' ? (b.finalExamSubjects || []) : (b.failingSubjects || []);
+        if (listB.length !== listA.length) return listB.length - listA.length;
+        const minA = listA.length > 0 ? Math.min(...listA.map((f: any) => f.score)) : 10;
+        const minB = listB.length > 0 ? Math.min(...listB.map((f: any) => f.score)) : 10;
+        if (minA !== minB) return minA - minB;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
+    }
+
+    return result;
+  }, [students, selectedClass, riskFilter, recoveryMode, recoverySubject, searchTerm]);
 
   // Indicadores Globais
   const stats = useMemo(() => {
@@ -579,13 +669,14 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
         ? student.failingSubjects.map((f: any) => `${f.subject} (média ${f.score})`).join(', ')
         : 'Nenhuma disciplina abaixo da média.';
 
+      const hasB4 = student.avgB4 !== null && student.avgB4 !== undefined;
       const trendText = student.trend === 'UP' ? 'Em trajetória ascendente (melhora nas notas)' :
-        student.trend === 'DOWN' ? 'Alerta: Em queda de rendimento do 2º para o 3º bimestre' : 'Rendimento estável';
+        student.trend === 'DOWN' ? `Alerta: Em queda de rendimento ${hasB4 ? 'do 3º para o 4º bimestre' : 'do 2º para o 3º bimestre'}` : 'Rendimento estável';
 
       const report = await analyzeIndividualStudentWithAI({
         studentName: student.name,
         className: student.className,
-        bimestre: '3º Bimestre Letivo',
+        bimestre: hasB4 ? '4º Bimestre Letivo' : '3º Bimestre Letivo',
         averageGrade: student.averageGrade ?? 0,
         presenceRate: student.presenceRate,
         absencesCount: student.absencesCount,
@@ -656,7 +747,7 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
     try {
       const summary = await generateCoordinationClassCouncilWithAI({
         className: currentClass,
-        bimestre: '3º Bimestre Letivo',
+        bimestre: classEvolution.b4 !== null ? '4º Bimestre Letivo' : '3º Bimestre Letivo',
         averageGrade: Number(stats.avgSchoolGrade),
         presenceRate: Number(stats.avgSchoolPresence),
         totalStudents: stats.activeCount,
@@ -720,13 +811,36 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
         </div>
 
         {/* CARDS DE KPIS E TRAJETÓRIA */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
           <div 
             onClick={() => setRiskFilter('ALL')}
             className={`p-4 rounded-2xl border cursor-pointer transition-all ${riskFilter === 'ALL' ? 'bg-slate-900 text-white border-slate-900 shadow-md' : 'bg-slate-50 hover:bg-slate-100 border-slate-100'}`}
           >
             <p className={`text-[10px] font-black uppercase tracking-widest ${riskFilter === 'ALL' ? 'text-slate-300' : 'text-slate-400'}`}>Estudantes</p>
             <p className={`text-2xl font-black ${riskFilter === 'ALL' ? 'text-white' : 'text-slate-900'}`}>{stats.total}</p>
+          </div>
+
+          <div
+            onClick={() => {
+              if (riskFilter === 'RECOVERY') {
+                setRiskFilter('ALL');
+                setRecoverySubject('TODAS');
+              } else {
+                setRiskFilter('RECOVERY');
+              }
+            }}
+            className={`p-4 rounded-2xl border cursor-pointer transition-all ${riskFilter === 'RECOVERY' ? 'bg-gradient-to-br from-rose-600 to-orange-600 text-white border-rose-700 shadow-md ring-2 ring-rose-400/60' : 'bg-rose-50 hover:bg-rose-100 border-rose-200'}`}
+            title="Clique para filtrar alunos ativos com média abaixo de 6,0 em pelo menos 1 disciplina (MA ou Prova Final SEDUC MF)"
+          >
+            <p className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-1 ${riskFilter === 'RECOVERY' ? 'text-rose-100' : 'text-rose-700'}`}>
+              <RotateCcw size={12} /> Em Recuperação
+            </p>
+            <div className="flex items-baseline justify-between gap-2">
+              <p className={`text-2xl font-black ${riskFilter === 'RECOVERY' ? 'text-white' : 'text-rose-800'}`}>{recoverySummary.maCount}</p>
+              <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md ${riskFilter === 'RECOVERY' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-700'}`}>
+                MF: {recoverySummary.mfCount}
+              </span>
+            </div>
           </div>
 
           <div 
@@ -808,7 +922,7 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
           </div>
         </div>
 
-        {/* COMPARATIVO DE EVOLUÇÃO DA TURMA (1º ➔ 2º ➔ 3º BIMESTRE) */}
+        {/* COMPARATIVO DE EVOLUÇÃO DA TURMA (1º ➔ 2º ➔ 3º ➔ 4º BIMESTRE) */}
         {selectedClass !== 'TODAS' && (
           <div className="p-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -821,7 +935,7 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-6">
+            <div className="flex items-center gap-4 sm:gap-6 flex-wrap justify-center">
               <div className="text-center">
                 <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider">1º Bimestre</span>
                 <p className="text-lg font-black text-white">{classEvolution.b1 != null ? Number(classEvolution.b1).toFixed(1) : '-'}</p>
@@ -834,7 +948,12 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
               <ArrowRight size={16} className="text-slate-500" />
               <div className="text-center">
                 <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider">3º Bimestre</span>
-                <p className="text-lg font-black text-emerald-400 font-mono">{classEvolution.b3 != null ? Number(classEvolution.b3).toFixed(1) : '-'}</p>
+                <p className={`text-lg font-black font-mono ${classEvolution.b4 == null ? 'text-emerald-400' : 'text-white'}`}>{classEvolution.b3 != null ? Number(classEvolution.b3).toFixed(1) : '-'}</p>
+              </div>
+              <ArrowRight size={16} className="text-slate-500" />
+              <div className="text-center">
+                <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider">4º Bimestre</span>
+                <p className={`text-lg font-black font-mono ${classEvolution.b4 != null ? 'text-emerald-400' : 'text-slate-500'}`}>{classEvolution.b4 != null ? Number(classEvolution.b4).toFixed(1) : '-'}</p>
               </div>
             </div>
           </div>
@@ -947,13 +1066,14 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
                   className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-black uppercase outline-none focus:bg-white cursor-pointer text-indigo-900"
                 >
                   <option value="ALL">TODOS OS ESTUDANTES</option>
+                  <option value="RECOVERY">🚨 EM RECUPERAÇÃO ({recoverySummary.maCount} MA / {recoverySummary.mfCount} Prova Final)</option>
                   <option value="ACTIVE_ONLY">👥 APENAS ALUNOS ATIVOS ({stats.activeCount})</option>
                   <option value="TRANSFERRED">🔄 ALUNOS TRANSFERIDOS ({stats.transferredCount})</option>
                   <option value="NO_GRADES">⚠️ SEM LANÇAMENTO DE NOTAS ({stats.noGradesCount} Pendentes)</option>
                   <option value="EVOLVING">↗️ EM EVOLUÇÃO (Melhora nas notas)</option>
                   <option value="DECLINING">↘️ EM QUEDA DE RENDIMENTO</option>
                   <option value="CRITICAL">⚠️ RISCO CRÍTICO (Notas &lt; 5.0 ou 3+ reprovações)</option>
-                  <option value="GRADES">📉 BAIXO RENDIMENTO (Média &lt; 6.0)</option>
+                  <option value="GRADES">📉 BAIXO RENDIMENTO (Média Geral &lt; 6.0)</option>
                   <option value="ATTENDANCE">⏰ ALERTA DE INFREQUÊNCIA (&lt; 85%)</option>
                   <option value="PAEDE">♿ ALUNOS COM LAUDO PAEDE / AEE</option>
                   <option value="EDUCARTE">🎺 INTEGRANTES DA BANDA EDUCARTE</option>
@@ -978,14 +1098,116 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
 
       {/* TABELA / GRADE 360° DE ESTUDANTES */}
       <div className="bg-white rounded-[2.5rem] border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+        <div className="p-6 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
           <div>
             <h3 className="text-base font-black text-slate-900 uppercase tracking-tight flex items-center gap-2">
               <Users className="text-blue-600" size={20} /> Matriz de Acompanhamento Individual ({filteredStudents.length} Alunos)
             </h3>
             <p className="text-xs text-slate-400 font-bold uppercase">Clique em "Ver Ficha 360°" para emitir parecer com IA ou registrar plano de intervenção</p>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (riskFilter === 'RECOVERY') {
+                setRiskFilter('ALL');
+                setRecoverySubject('TODAS');
+              } else {
+                setRiskFilter('RECOVERY');
+              }
+            }}
+            className={`px-4 py-2.5 rounded-2xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all border shrink-0 ${
+              riskFilter === 'RECOVERY'
+                ? 'bg-rose-600 text-white border-rose-700 shadow-md'
+                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+            }`}
+          >
+            <RotateCcw size={14} />
+            {riskFilter === 'RECOVERY'
+              ? `Filtro Recuperação Ativo (${filteredStudents.length})`
+              : `Ver Alunos em Recuperação (${recoverySummary.maCount})`}
+          </button>
         </div>
+
+        {/* BARRA CONTEXTUAL DO FILTRO DE RECUPERAÇÃO */}
+        {riskFilter === 'RECOVERY' && (
+          <div className="px-6 py-4 bg-gradient-to-r from-rose-50 via-orange-50/70 to-amber-50/70 border-b border-rose-200/80 space-y-3">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black text-rose-900 uppercase tracking-widest flex items-center gap-1.5 mr-1">
+                  <Filter size={12} className="text-rose-600" /> Critério de Recuperação:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecoveryMode('RAW_MA');
+                    setRecoverySubject('TODAS');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 border ${
+                    recoveryMode === 'RAW_MA'
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
+                  }`}
+                >
+                  Média Anual &lt; 6,0 (MA)
+                  <span className={`px-1.5 py-0.5 rounded-md text-[9px] ${recoveryMode === 'RAW_MA' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-700'}`}>
+                    {recoverySummary.maCount}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecoveryMode('SEDUC_MF');
+                    setRecoverySubject('TODAS');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 border ${
+                    recoveryMode === 'SEDUC_MF'
+                      ? 'bg-orange-600 text-white border-orange-700 shadow-sm'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-orange-50'
+                  }`}
+                >
+                  Prova Final SEDUC (MF &lt; 6,0)
+                  <span className={`px-1.5 py-0.5 rounded-md text-[9px] ${recoveryMode === 'SEDUC_MF' ? 'bg-white/20 text-white' : 'bg-orange-100 text-orange-700'}`}>
+                    {recoverySummary.mfCount}
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
+                  <BookOpen size={14} className="text-rose-600 shrink-0" />
+                  <select
+                    value={recoverySubject}
+                    onChange={e => setRecoverySubject(e.target.value)}
+                    className="px-3.5 py-2 bg-white border border-rose-200 rounded-xl text-[10px] font-black uppercase text-slate-800 outline-none focus:ring-2 focus:ring-rose-400/40 cursor-pointer"
+                  >
+                    <option value="TODAS">Todas as Disciplinas ({recoveryMode === 'SEDUC_MF' ? recoverySummary.mfCount : recoverySummary.maCount} alunos)</option>
+                    {recoverySummary.subjects.map(item => (
+                      <option key={item.subject} value={item.subject}>
+                        {item.subject} ({item.count} {item.count === 1 ? 'aluno' : 'alunos'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRiskFilter('ALL');
+                    setRecoverySubject('TODAS');
+                  }}
+                  className="px-3 py-2 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-all"
+                >
+                  <X size={12} /> Limpar
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-rose-900/75 font-bold">
+              ℹ️ Regra SEDUC-MT: Média Anual (MA) ≤ 5,60 arredonda para MF ≤ 5,50 (<strong>Prova Final</strong>). Médias entre 5,61 e 5,99 arredondam oficialmente para <strong>MF 6,00 (Aprovado)</strong> e aparecem em âmbar no modo MA.
+            </p>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -1087,18 +1309,52 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
                         <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md text-[10px] font-black uppercase">
                           Sem notas lançadas
                         </span>
-                      ) : student.failingSubjects.length > 0 ? (
-                        <div className="inline-flex flex-col items-center">
-                          <span className="px-2 py-0.5 bg-rose-100 text-rose-700 rounded-md text-[10px] font-black uppercase">
-                            {student.failingSubjects.length} disciplina(s)
-                          </span>
-                          <span className="text-[9px] text-slate-400 font-bold mt-0.5 truncate max-w-[140px]">
-                            {student.failingSubjects.map((f: any) => f.subject).slice(0, 2).join(', ')}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-[10px] text-emerald-700 font-black">NENHUMA (&ge; 6.0)</span>
-                      )}
+                      ) : (() => {
+                        const displayList =
+                          riskFilter === 'RECOVERY' && recoveryMode === 'SEDUC_MF'
+                            ? (student.finalExamSubjects || [])
+                            : (student.failingSubjects || []);
+
+                        if (displayList.length === 0) {
+                          return <span className="text-[10px] text-emerald-700 font-black">NENHUMA (&ge; 6.0)</span>;
+                        }
+
+                        if (riskFilter === 'RECOVERY') {
+                          return (
+                            <div className="flex flex-wrap items-center justify-center gap-1 max-w-[260px] mx-auto">
+                              {displayList.map((f: any) => {
+                                const isFinalExam = f.mf < 6.0;
+                                const isHighlighted = recoverySubject !== 'TODAS' && f.subject === recoverySubject;
+                                return (
+                                  <span
+                                    key={f.subject}
+                                    title={isFinalExam ? 'Prova Final SEDUC (MF < 6,0)' : 'MA < 6,0 — Arredonda para MF 6,0 na regra SEDUC'}
+                                    className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase border ${
+                                      isFinalExam
+                                        ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                        : 'bg-amber-100 text-amber-900 border-amber-200'
+                                    } ${isHighlighted ? 'ring-2 ring-rose-500' : ''}`}
+                                  >
+                                    {f.subject}: {Number(f.score).toFixed(2)} (MF {Number(f.mf).toFixed(1)})
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div className="inline-flex flex-col items-center">
+                            <span className="px-2 py-0.5 bg-rose-100 text-rose-700 rounded-md text-[10px] font-black uppercase">
+                              {displayList.length} disciplina(s)
+                            </span>
+                            <span className="text-[9px] text-slate-400 font-bold mt-0.5 truncate max-w-[160px]">
+                              {displayList.map((f: any) => f.subject).slice(0, 2).join(', ')}
+                              {displayList.length > 2 ? ` +${displayList.length - 2}` : ''}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     <td className="p-4 text-center">
@@ -1297,32 +1553,56 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
                       <th className="p-3 text-center">2º Bim</th>
                       <th className="p-3 text-center">3º Bim</th>
                       <th className="p-3 text-center">4º Bim</th>
-                      <th className="p-3 text-center bg-indigo-50/50 text-indigo-900">Média Anual</th>
+                      <th className="p-3 text-center bg-indigo-50/50 text-indigo-900">Média Anual (MA)</th>
+                      <th className="p-3 text-center bg-slate-100/80 text-slate-700">MF (SEDUC)</th>
                       <th className="p-3 text-center">Situação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {selectedStudent.gradesHistory && selectedStudent.gradesHistory.length > 0 ? (
-                      selectedStudent.gradesHistory.map((g: any) => (
-                        <tr key={g.subject} className="hover:bg-slate-50/50">
-                          <td className="p-3 font-bold text-slate-800 uppercase">{g.subject}</td>
-                          <td className="p-3 text-center font-black">{g.b1 != null ? Number(g.b1).toFixed(1) : '-'}</td>
-                          <td className="p-3 text-center font-black">{g.b2 != null ? Number(g.b2).toFixed(1) : '-'}</td>
-                          <td className="p-3 text-center font-black">{g.b3 != null ? Number(g.b3).toFixed(1) : '-'}</td>
-                          <td className="p-3 text-center font-black">{g.b4 != null ? Number(g.b4).toFixed(1) : '-'}</td>
-                          <td className="p-3 text-center font-black bg-indigo-50/50 text-indigo-950">{g.score != null ? Number(g.score).toFixed(1) : '-'}</td>
-                          <td className="p-3 text-center font-black">
-                            <span className={`px-2 py-0.5 rounded-full text-[9px] uppercase ${
-                              g.score != null && g.score >= 6.0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                            }`}>
-                              {g.score != null ? (g.score >= 6.0 ? 'Apto' : 'Recuperação') : 'Pendente'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
+                      selectedStudent.gradesHistory.map((g: any) => {
+                        const hasScore = g.score != null && g.score > 0;
+                        const mfVal = g.mf != null ? Number(g.mf) : null;
+                        const isFinalExam = hasScore && mfVal !== null && mfVal < 6.0;
+                        const isBorderlineApproved = hasScore && g.score < 6.0 && mfVal !== null && mfVal >= 6.0;
+                        return (
+                          <tr key={g.subject} className="hover:bg-slate-50/50">
+                            <td className="p-3 font-bold text-slate-800 uppercase">{g.subject}</td>
+                            <td className="p-3 text-center font-black">{g.b1 != null ? Number(g.b1).toFixed(1) : '-'}</td>
+                            <td className="p-3 text-center font-black">{g.b2 != null ? Number(g.b2).toFixed(1) : '-'}</td>
+                            <td className="p-3 text-center font-black">{g.b3 != null ? Number(g.b3).toFixed(1) : '-'}</td>
+                            <td className="p-3 text-center font-black">{g.b4 != null ? Number(g.b4).toFixed(1) : '-'}</td>
+                            <td className={`p-3 text-center font-black bg-indigo-50/50 ${hasScore && g.score < 6.0 ? 'text-rose-700' : 'text-indigo-950'}`}>
+                              {hasScore ? Number(g.score).toFixed(2) : '-'}
+                            </td>
+                            <td className={`p-3 text-center font-black bg-slate-100/60 ${isFinalExam ? 'text-rose-700' : 'text-slate-900'}`}>
+                              {hasScore && mfVal !== null ? mfVal.toFixed(1) : '-'}
+                            </td>
+                            <td className="p-3 text-center font-black">
+                              <span className={`px-2 py-0.5 rounded-full text-[9px] uppercase ${
+                                !hasScore
+                                  ? 'bg-slate-100 text-slate-500'
+                                  : isFinalExam
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : isBorderlineApproved
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-emerald-100 text-emerald-800'
+                              }`}>
+                                {!hasScore
+                                  ? 'Pendente'
+                                  : isFinalExam
+                                    ? (g.hasB4 ? 'Prova Final' : 'Recuperação')
+                                    : isBorderlineApproved
+                                      ? (g.hasB4 ? 'Apto (MF 6.0)' : 'Atenção (MA < 6)')
+                                      : 'Apto'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
                     ) : (
                       <tr>
-                        <td colSpan={6} className="p-4 text-center text-slate-400 font-bold uppercase text-[10px]">
+                        <td colSpan={8} className="p-4 text-center text-slate-400 font-bold uppercase text-[10px]">
                           Nenhuma nota bimestral lançada para este aluno ainda.
                         </td>
                       </tr>
@@ -1602,24 +1882,33 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
                       {/* Notas dos Bimestres */}
                       <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-[11px] font-bold shadow-xs">
                         <span className="text-slate-400 text-[9px] uppercase font-black mr-1">Bims:</span>
-                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b1 !== null ? (subjectGrade?.b1! < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
-                          {subjectGrade?.b1 !== null ? subjectGrade?.b1 : '-'}
+                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b1 !== null && subjectGrade?.b1 !== undefined ? (subjectGrade.b1 < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
+                          {subjectGrade?.b1 !== null && subjectGrade?.b1 !== undefined ? subjectGrade.b1 : '-'}
                         </span>
                         <span className="text-slate-300">/</span>
-                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b2 !== null ? (subjectGrade?.b2! < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
-                          {subjectGrade?.b2 !== null ? subjectGrade?.b2 : '-'}
+                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b2 !== null && subjectGrade?.b2 !== undefined ? (subjectGrade.b2 < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
+                          {subjectGrade?.b2 !== null && subjectGrade?.b2 !== undefined ? subjectGrade.b2 : '-'}
                         </span>
                         <span className="text-slate-300">/</span>
-                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b3 !== null ? (subjectGrade?.b3! < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
-                          {subjectGrade?.b3 !== null ? subjectGrade?.b3 : '-'}
+                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b3 !== null && subjectGrade?.b3 !== undefined ? (subjectGrade.b3 < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
+                          {subjectGrade?.b3 !== null && subjectGrade?.b3 !== undefined ? subjectGrade.b3 : '-'}
+                        </span>
+                        <span className="text-slate-300">/</span>
+                        <span className={`px-1.5 py-0.5 rounded ${subjectGrade?.b4 !== null && subjectGrade?.b4 !== undefined ? (subjectGrade.b4 < 6 ? 'bg-rose-100 text-rose-700 font-black' : 'text-slate-700') : 'text-slate-300'}`}>
+                          {subjectGrade?.b4 !== null && subjectGrade?.b4 !== undefined ? subjectGrade.b4 : '-'}
                         </span>
                       </div>
 
-                      {/* Média da Matéria */}
-                      <div className="text-right min-w-[50px]">
-                        <div className="text-[9px] font-black text-slate-400 uppercase">Média</div>
-                        <div className="text-sm font-black text-rose-600">
-                          {score !== null ? score.toFixed(1) : '-'}
+                      {/* Média da Matéria (MA / MF) */}
+                      <div className="text-right min-w-[68px]">
+                        <div className="text-[9px] font-black text-slate-400 uppercase">MA / MF</div>
+                        <div className="text-xs font-black text-rose-600">
+                          {score !== null ? score.toFixed(2) : '-'}
+                          {subjectGrade?.mf != null && (
+                            <span className={`ml-1 text-[10px] ${subjectGrade.mf < 6.0 ? 'text-rose-700' : 'text-amber-600'}`}>
+                              ({Number(subjectGrade.mf).toFixed(1)})
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1648,15 +1937,30 @@ const CoordinationRiskRadar: React.FC<CoordinationRiskRadarProps> = ({
             {/* RODAPÉ DO MODAL */}
             <div className="flex flex-wrap justify-between items-center gap-3 pt-4 border-t border-slate-100">
               <span className="text-[11px] text-slate-500 font-medium">
-                💡 Clique em <strong>Ver Ficha</strong> para emitir parecer descritivo ou plano de intervenção para o aluno.
+                💡 Clique em <strong>Ver Ficha</strong> para emitir parecer descritivo ou filtre direto na Matriz.
               </span>
-              <button
-                type="button"
-                onClick={() => setSelectedBottleneck(null)}
-                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-black uppercase text-xs transition-all"
-              >
-                Fechar
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const subj = selectedBottleneck.subject;
+                    setSelectedBottleneck(null);
+                    setRiskFilter('RECOVERY');
+                    setRecoveryMode('RAW_MA');
+                    setRecoverySubject(subj);
+                  }}
+                  className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black uppercase text-xs transition-all flex items-center gap-1.5"
+                >
+                  <Filter size={13} /> Filtrar na Matriz
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBottleneck(null)}
+                  className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-black uppercase text-xs transition-all"
+                >
+                  Fechar
+                </button>
+              </div>
             </div>
           </div>
         </div>

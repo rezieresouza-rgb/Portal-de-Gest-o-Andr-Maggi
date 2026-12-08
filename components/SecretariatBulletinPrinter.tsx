@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
    Printer,
    Download,
@@ -15,10 +15,12 @@ import {
    AlertCircle
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
+import { computeSubjectAverages } from '../utils/seducGrades';
 
 const SecretariatBulletinPrinter: React.FC = () => {
    const [selectedClass, setSelectedClass] = useState('');
    const [selectedBimestre, setSelectedBimestre] = useState('1º BIMESTRE');
+   const [recoveryFilter, setRecoveryFilter] = useState<'ALL' | 'RECOVERY_MA' | 'RECOVERY_MF'>('ALL');
    const [isGenerating, setIsGenerating] = useState(false);
    const [isLoading, setIsLoading] = useState(false);
    const [availableClassrooms, setAvailableClassrooms] = useState<any[]>([]);
@@ -189,12 +191,24 @@ const SecretariatBulletinPrinter: React.FC = () => {
             const presences = studentAtt.filter((a: any) => a.is_present).length;
             const frequency = Math.round((presences / totalClasses) * 100);
 
+            // Verificar recuperação (MA < 6,0 e Prova Final SEDUC MF < 6,0), ignorando COMPORTAMENTO
+            let hasRecoveryMA = false;
+            let hasRecoveryMF = false;
+            Object.entries(studentGrades).forEach(([subj, bims]) => {
+               if (subj === 'COMPORTAMENTO') return;
+               const res = computeSubjectAverages(Object.values(bims));
+               if (res.isRecoveryMA) hasRecoveryMA = true;
+               if (res.isFinalExamMF) hasRecoveryMF = true;
+            });
+
             return {
                id: student.id,
                name: student.name,
                grades: studentGrades,
                frequency: frequency,
-               absencesBySubject: studentAbsencesBySubject
+               absencesBySubject: studentAbsencesBySubject,
+               hasRecoveryMA,
+               hasRecoveryMF
             };
          });
 
@@ -206,6 +220,17 @@ const SecretariatBulletinPrinter: React.FC = () => {
          setIsLoading(false);
       }
    };
+
+   const recoveryStats = useMemo(() => ({
+      maCount: students.filter(s => s.hasRecoveryMA).length,
+      mfCount: students.filter(s => s.hasRecoveryMF).length,
+   }), [students]);
+
+   const displayedStudents = useMemo(() => {
+      if (recoveryFilter === 'RECOVERY_MA') return students.filter(s => s.hasRecoveryMA);
+      if (recoveryFilter === 'RECOVERY_MF') return students.filter(s => s.hasRecoveryMF);
+      return students;
+   }, [students, recoveryFilter]);
 
    useEffect(() => {
       fetchClassrooms();
@@ -273,10 +298,9 @@ const SecretariatBulletinPrinter: React.FC = () => {
                </thead>
                <tbody className="border border-black">
                   {Object.entries(student.grades).map(([subj, bims]: [any, any]) => {
-                     const validGrades = Object.values(bims).filter((v): v is number => typeof v === 'number' && !isNaN(v));
-                     const average = validGrades.length > 0
-                        ? validGrades.reduce((a, b) => a + b, 0) / validGrades.length
-                        : 0;
+                     const avgRes = computeSubjectAverages(Object.values(bims), false);
+                     const hasGrades = avgRes.count > 0 && avgRes.ma !== null;
+                     const average = avgRes.ma ?? 0;
                      
                      const absenceKey = `${student.id}_${subj}`;
                      const dbAbsences = student.absencesBySubject?.[subj] || 0;
@@ -292,7 +316,7 @@ const SecretariatBulletinPrinter: React.FC = () => {
                               </td>
                            ))}
                            <td className="p-1 text-center font-black border-l border-black bg-indigo-50/50">
-                              {average.toFixed(1)}
+                              {hasGrades ? average.toFixed(1) : '-'}
                            </td>
                            <td className="p-0 text-center font-black border-l border-black bg-orange-50/50">
                               <input 
@@ -318,6 +342,8 @@ const SecretariatBulletinPrinter: React.FC = () => {
                                      average >= 5.0 ? 'Regular' :
                                      average >= 2.0 ? 'Insuficiente' : 'Incompatível'}
                                  </span>
+                              ) : !hasGrades ? (
+                                 <span className="font-black text-gray-400">Pendente</span>
                               ) : (
                                  <span className={`font-black ${average >= 6 ? 'text-emerald-700' : 'text-red-700'}`}>
                                     {average >= 6 ? 'Apto' : 'Recuperação'}
@@ -379,13 +405,26 @@ const SecretariatBulletinPrinter: React.FC = () => {
                   <option>3º BIMESTRE</option>
                   <option>4º BIMESTRE</option>
                </select>
+               <select
+                  value={recoveryFilter}
+                  onChange={e => setRecoveryFilter(e.target.value as 'ALL' | 'RECOVERY_MA' | 'RECOVERY_MF')}
+                  className={`px-4 py-3 border rounded-2xl font-black text-[10px] uppercase outline-none focus:ring-4 transition-all ${
+                     recoveryFilter !== 'ALL'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800 focus:ring-rose-500/10'
+                        : 'bg-gray-50 border-gray-100 text-gray-800 focus:ring-indigo-500/5'
+                  }`}
+               >
+                  <option value="ALL">👥 Todos os Alunos ({students.length})</option>
+                  <option value="RECOVERY_MA">🚨 Em Recuperação — MA &lt; 6,0 ({recoveryStats.maCount})</option>
+                  <option value="RECOVERY_MF">📋 Prova Final SEDUC — MF &lt; 6,0 ({recoveryStats.mfCount})</option>
+               </select>
                <button
                   onClick={handlePrint}
-                  disabled={isGenerating}
-                  className="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-xl hover:bg-indigo-700 active:scale-95 transition-all flex items-center gap-2"
+                  disabled={isGenerating || displayedStudents.length === 0}
+                  className="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-xl hover:bg-indigo-700 active:scale-95 transition-all flex items-center gap-2 disabled:opacity-40"
                >
                   {isGenerating ? <Loader2 size={16} className="animate-spin" /> : <Printer size={16} />}
-                  Gerar Lote (V3)
+                  Gerar Lote ({displayedStudents.length})
                </button>
             </div>
          </div>
@@ -399,9 +438,9 @@ const SecretariatBulletinPrinter: React.FC = () => {
                </div>
             )}
 
-            {students.length > 0 ? (
+            {displayedStudents.length > 0 ? (
                <div className="grid grid-cols-1 md:grid-cols-2 gap-8 no-print">
-                  {students.map(student => (
+                  {displayedStudents.map(student => (
                      <div key={student.id} className="opacity-80 hover:opacity-100 transition-opacity">
                         <BulletinCard student={student} />
                      </div>
@@ -411,7 +450,11 @@ const SecretariatBulletinPrinter: React.FC = () => {
                !isLoading && (
                   <div className="flex flex-col items-center justify-center py-20 text-gray-300 bg-white rounded-[3rem] border-2 border-dashed border-gray-100 no-print">
                      <GraduationCap size={64} className="mb-4 opacity-20" />
-                     <p className="font-black uppercase text-xs tracking-widest">Nenhum dado encontrado para esta turma/bimestre</p>
+                     <p className="font-black uppercase text-xs tracking-widest">
+                        {recoveryFilter !== 'ALL'
+                           ? 'Nenhum estudante em recuperação para o critério selecionado nesta turma'
+                           : 'Nenhum dado encontrado para esta turma/bimestre'}
+                     </p>
                   </div>
                )
             )}
@@ -420,11 +463,11 @@ const SecretariatBulletinPrinter: React.FC = () => {
          {/* ÁREA DE IMPRESSÃO (ESTILIZADA PARA 2 POR PÁGINA) */}
          <div className="print-area hidden">
             <div className="bulletin-print-layout">
-               {Array.from({ length: Math.ceil(students.length / 2) }).map((_, pageIdx) => (
+               {Array.from({ length: Math.ceil(displayedStudents.length / 2) }).map((_, pageIdx) => (
                   <div key={pageIdx} className="print-page flex flex-col justify-start bg-white">
-                     <BulletinCard student={students[pageIdx * 2]} />
-                     {students[pageIdx * 2 + 1] && (
-                        <BulletinCard student={students[pageIdx * 2 + 1]} />
+                     <BulletinCard student={displayedStudents[pageIdx * 2]} />
+                     {displayedStudents[pageIdx * 2 + 1] && (
+                        <BulletinCard student={displayedStudents[pageIdx * 2 + 1]} />
                      )}
                   </div>
                ))}
