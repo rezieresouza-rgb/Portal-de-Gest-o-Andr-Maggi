@@ -33,6 +33,7 @@ import { INITIAL_CONTRACTS } from '../constants/initialData';
 import { SCHOOL_CALENDAR_2026 } from '../constants/schoolCalendar2026';
 import { supabase } from '../supabaseClient';
 import { StaffMember } from '../types';
+import { getMenuWeekForDate, isSchoolRecessDate } from '../utils/menuWeek';
 
 const ENTRADA_KEYWORDS = [
   'ABACAXI', 'BANANA', 'MAMÃO', 'MELÃO', 'MELANCIA', 'LARANJA', 'PONCÃ', 'MAÇÃ',
@@ -182,7 +183,7 @@ const Inventory: React.FC = () => {
   const [turno, setTurno] = useState('Matutino');
   const [responsavel, setResponsavel] = useState('');
   const [data, setData] = useState(new Date().toLocaleDateString('sv-SE'));
-  const [selectedWeek, setSelectedWeek] = useState<number>(1);
+  const [selectedWeek, setSelectedWeek] = useState<number>(() => getMenuWeekForDate(new Date().toLocaleDateString('sv-SE')));
   const [selectedDay, setSelectedDay] = useState<string>('Segunda');
   const [nutricaoStaff, setNutricaoStaff] = useState<StaffMember[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -209,6 +210,7 @@ const Inventory: React.FC = () => {
     if (dayName !== 'Domingo' && dayName !== 'Sábado') {
       setSelectedDay(dayName);
     }
+    setSelectedWeek(getMenuWeekForDate(data));
   }, [data]);
 
   const printRef = useRef<HTMLDivElement>(null);
@@ -577,14 +579,12 @@ const Inventory: React.FC = () => {
       // 4. Configurar loop do tempo
       const generatedSnapshots: InventorySnapshot[] = [];
       let currentDate = startDate;
-      let weekCounter = 0; // Para rodar as 5 semanas de cardápio
 
       while (currentDate <= endDate) {
         const dayOfWeek = currentDate.getDay(); // 0 = Domingo, 1 = Segunda, 2 = Terça...
         
         // Pula fins de semana
         if (dayOfWeek === 0 || dayOfWeek === 6) {
-            if (dayOfWeek === 6) weekCounter++; // Avança semana no sábado
             currentDate.setDate(currentDate.getDate() + 1);
             continue;
         }
@@ -593,10 +593,10 @@ const Inventory: React.FC = () => {
         const monthIndex = currentDate.getMonth();
         const dia = currentDate.getDate();
 
-        // Checar calendário (Feriados e Férias)
+        // Checar calendário (Feriados e Férias/Recesso)
         const monthData = SCHOOL_CALENDAR_2026.meses[monthIndex];
         const event = monthData?.eventos?.find(e => e.dia === dia);
-        if (event && (event.categoria === 'FERIADO' || event.categoria === 'FERIAS')) {
+        if (isSchoolRecessDate(dateStr) || (event && (event.categoria === 'FERIADO' || event.categoria === 'FERIAS'))) {
             currentDate.setDate(currentDate.getDate() + 1);
             continue;
         }
@@ -605,7 +605,7 @@ const Inventory: React.FC = () => {
         const diasSemanaMap = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
         const dayName = diasSemanaMap[dayOfWeek];
 
-        const menuWeekIndex = weekCounter % 5;
+        const menuWeekIndex = getMenuWeekForDate(dateStr) - 1;
         const currentMenuDay = OFFICIAL_MENUS[menuWeekIndex]?.days.find(d => d.day === dayName);
 
         // Turnos: Matutino e Vespertino

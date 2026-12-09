@@ -22,6 +22,11 @@ import {
 } from 'lucide-react';
 import { OFFICIAL_MENUS } from '../constants/menus';
 import { supabase } from '../supabaseClient';
+import {
+  getMenuWeekForDate,
+  detectMenuWeekFromDish,
+  mergeMenuIngredients
+} from '../utils/menuWeek';
 
 interface StaffMember {
   id: string;
@@ -117,12 +122,14 @@ const MenuChecklist: React.FC = () => {
       list = list.filter(r => {
         const formattedDate = formatRecordDate(r.date);
         const shortYearDate = formattedDate.replace(/\/(\d{2})(\d{2})$/, '/$2');
+        const detectedWeek = detectMenuWeekFromDish(r.principal?.dishName);
         const searchableText = normalizeText([
           r.date,
           formattedDate,
           shortYearDate,
           formattedDate.replace(/\//g, '-'),
           r.shift,
+          detectedWeek ? `${detectedWeek}a semana ${detectedWeek}º semana sem ${detectedWeek}` : '',
           r.principal?.dishName,
           r.entrada?.dishName
         ].filter(Boolean).join(' '));
@@ -210,20 +217,27 @@ const MenuChecklist: React.FC = () => {
                 .order('timestamp', { ascending: false });
               
               if (refreshedData) {
-                setHistory(refreshedData.map((row: any) => ({
+                const syncedHistory = refreshedData.map((row: any) => ({
                   id: row.id,
                   date: row.date,
                   shift: row.shift,
                   entrada: typeof row.entrada === 'string' ? JSON.parse(row.entrada) : row.entrada,
                   principal: typeof row.principal === 'string' ? JSON.parse(row.principal) : row.principal,
                   timestamp: row.timestamp
-                })));
+                }));
+                setHistory(syncedHistory);
+                try {
+                  localStorage.setItem('merenda_meal_records_v1', JSON.stringify(syncedHistory));
+                } catch {}
                 return;
               }
             }
           }
           
           setHistory(loadedHistory);
+          try {
+            localStorage.setItem('merenda_meal_records_v1', JSON.stringify(loadedHistory));
+          } catch {}
         }
       } catch (e) {
         console.error("Erro ao buscar histórico do Supabase:", e);
@@ -232,8 +246,6 @@ const MenuChecklist: React.FC = () => {
     fetchRecords();
   }, []);
 
-  const [selectedWeek, setSelectedWeek] = useState<number>(1);
-  const [selectedDay, setSelectedDay] = useState<string>('Segunda');
   const getLocalDateString = () => {
     let today = new Date();
     const offset = today.getTimezoneOffset();
@@ -241,20 +253,28 @@ const MenuChecklist: React.FC = () => {
     return today.toISOString().split('T')[0];
   };
 
-  const [serviceDate, setServiceDate] = useState(getLocalDateString());
-  const [selectedShift, setSelectedShift] = useState<string>('MATUTINO');
-
   const getDayName = (dateStr: string) => {
     const dateObj = new Date(dateStr + 'T12:00:00');
     const days = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
     return days[dateObj.getDay()];
   };
 
-  // Sync selectedDay when serviceDate changes
+  const [serviceDate, setServiceDate] = useState(getLocalDateString);
+  const [selectedWeek, setSelectedWeek] = useState<number>(() => getMenuWeekForDate(getLocalDateString()));
+  const [selectedDay, setSelectedDay] = useState<string>(() => {
+    const d = getDayName(getLocalDateString());
+    return d === 'Sábado' || d === 'Domingo' ? 'Segunda' : d;
+  });
+  const [selectedShift, setSelectedShift] = useState<string>('MATUTINO');
+
+  // Sync selectedDay (and selectedWeek for new records) when serviceDate changes
   useEffect(() => {
     const dayName = getDayName(serviceDate);
     if (dayName !== 'Sábado' && dayName !== 'Domingo') {
       setSelectedDay(dayName);
+    }
+    if (!currentRecordId && !isLocked) {
+      setSelectedWeek(getMenuWeekForDate(serviceDate));
     }
   }, [serviceDate]);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -265,47 +285,69 @@ const MenuChecklist: React.FC = () => {
   const [entrada, setEntrada] = useState<MealRecord>({ ...INITIAL_MEAL });
   const [principal, setPrincipal] = useState<MealRecord>({ ...INITIAL_MEAL });
 
+  const applyMenuTemplate = (week: number, day: string, preserveCommonQuantities: boolean) => {
+    const weekMenu = OFFICIAL_MENUS.find(m => m.week === week);
+    const dayMenu = weekMenu?.days.find(d => d.day === day);
+
+    if (!dayMenu) return;
+
+    let entradaIngs: string[] = [];
+    let principalIngs: string[] = [];
+    let entradaDishName = '';
+
+    if (dayMenu.entradaIngredients && dayMenu.entradaIngredients.length > 0) {
+      // New explicit format
+      entradaIngs = dayMenu.entradaIngredients;
+      principalIngs = dayMenu.ingredients;
+      entradaDishName = dayMenu.entradaDish || (entradaIngs.length > 0 ? entradaIngs.join(' + ') : '');
+    } else {
+      // Legacy/Fallback automatic filtering
+      const allIngredients = dayMenu.ingredients;
+      entradaIngs = allIngredients.filter(ing =>
+        ENTRADA_KEYWORDS.some(key => ing.toUpperCase().includes(key))
+      );
+      principalIngs = allIngredients.filter(ing =>
+        !ENTRADA_KEYWORDS.some(key => ing.toUpperCase().includes(key))
+      );
+      entradaDishName = entradaIngs.join(' + ') || (entradaIngs.length > 0 ? 'Lanche / Complemento' : '');
+    }
+
+    setEntrada(prev => ({
+      ...prev,
+      shift: selectedShift,
+      dishName: entradaDishName,
+      ingredients: preserveCommonQuantities
+        ? mergeMenuIngredients(entradaIngs, prev.ingredients)
+        : entradaIngs.map(ing => ({ name: ing, quantity: '', checked: false }))
+    }));
+
+    setPrincipal(prev => ({
+      ...prev,
+      shift: selectedShift,
+      dishName: dayMenu.dish,
+      ingredients: preserveCommonQuantities
+        ? mergeMenuIngredients(principalIngs, prev.ingredients)
+        : principalIngs.map(ing => ({ name: ing, quantity: '', checked: false }))
+    }));
+  };
+
+  const handleSelectWeek = (week: number) => {
+    setSelectedWeek(week);
+    if (currentRecordId && !isLocked) {
+      applyMenuTemplate(week, selectedDay, true);
+    }
+  };
+
+  const handleSelectDay = (day: string) => {
+    setSelectedDay(day);
+    if (currentRecordId && !isLocked) {
+      applyMenuTemplate(selectedWeek, day, true);
+    }
+  };
+
   useEffect(() => {
     if (viewMode === 'form' && !isLocked && !currentRecordId) {
-      const weekMenu = OFFICIAL_MENUS.find(m => m.week === selectedWeek);
-      const dayMenu = weekMenu?.days.find(d => d.day === selectedDay);
-
-      if (dayMenu) {
-        let entradaIngs: string[] = [];
-        let principalIngs: string[] = [];
-        let entradaDishName = '';
-
-        if (dayMenu.entradaIngredients && dayMenu.entradaIngredients.length > 0) {
-          // New explicit format
-          entradaIngs = dayMenu.entradaIngredients;
-          principalIngs = dayMenu.ingredients;
-          entradaDishName = dayMenu.entradaDish || (entradaIngs.length > 0 ? entradaIngs.join(' + ') : '');
-        } else {
-          // Legacy/Fallback automatic filtering
-          const allIngredients = dayMenu.ingredients;
-          entradaIngs = allIngredients.filter(ing =>
-            ENTRADA_KEYWORDS.some(key => ing.toUpperCase().includes(key))
-          );
-          principalIngs = allIngredients.filter(ing =>
-            !ENTRADA_KEYWORDS.some(key => ing.toUpperCase().includes(key))
-          );
-          entradaDishName = entradaIngs.join(' + ') || (entradaIngs.length > 0 ? 'Lanche / Complemento' : '');
-        }
-
-        setEntrada(prev => ({
-          ...prev,
-          shift: selectedShift,
-          dishName: entradaDishName,
-          ingredients: entradaIngs.map(ing => ({ name: ing, quantity: '', checked: false }))
-        }));
-
-        setPrincipal(prev => ({
-          ...prev,
-          shift: selectedShift,
-          dishName: dayMenu.dish,
-          ingredients: principalIngs.map(ing => ({ name: ing, quantity: '', checked: false }))
-        }));
-      }
+      applyMenuTemplate(selectedWeek, selectedDay, false);
     }
   }, [selectedWeek, selectedDay, viewMode, selectedShift, isLocked, currentRecordId]);
 
@@ -350,9 +392,10 @@ const MenuChecklist: React.FC = () => {
     setCurrentRecordId(recordId);
   };
 
-  const advanceToNextTurn = () => {
+  const advanceToNextTurn = (): string => {
     if (selectedShift === 'MATUTINO') {
       setSelectedShift('VESPERTINO');
+      return serviceDate;
     } else {
       setSelectedShift('MATUTINO');
       // Incrementa a data
@@ -363,7 +406,9 @@ const MenuChecklist: React.FC = () => {
       if (current.getDay() === 6) current.setDate(current.getDate() + 2); // Sábado -> Segunda
       else if (current.getDay() === 0) current.setDate(current.getDate() + 1); // Domingo -> Segunda
 
-      setServiceDate(current.toISOString().split('T')[0]);
+      const nextDateStr = current.toISOString().split('T')[0];
+      setServiceDate(nextDateStr);
+      return nextDateStr;
     }
     // Nota: startNewRecord será chamado após isso no handleManualSave
   };
@@ -388,15 +433,27 @@ const MenuChecklist: React.FC = () => {
     setCurrentRecordId(record.id);
     setServiceDate(record.date);
     setSelectedShift(record.shift || 'MATUTINO');
+    const detectedWeek = detectMenuWeekFromDish(record.principal?.dishName) ?? getMenuWeekForDate(record.date);
+    setSelectedWeek(detectedWeek);
+    const dayName = getDayName(record.date);
+    if (dayName !== 'Sábado' && dayName !== 'Domingo') {
+      setSelectedDay(dayName);
+    }
     setEntrada(record.entrada);
     setPrincipal(record.principal);
     setIsLocked(!isEdit); // Se isEdit for true, abre no modo de edição; se false, abre no modo somente leitura (blindado)
     setViewMode('form');
   };
 
-  const startNewRecord = () => {
+  const startNewRecord = (targetDate?: string) => {
+    const effectiveDate = typeof targetDate === 'string' && targetDate ? targetDate : serviceDate;
     setCurrentRecordId(null);
     setIsLocked(false);
+    setSelectedWeek(getMenuWeekForDate(effectiveDate));
+    const dayName = getDayName(effectiveDate);
+    if (dayName !== 'Sábado' && dayName !== 'Domingo') {
+      setSelectedDay(dayName);
+    }
     setEntrada({ ...INITIAL_MEAL });
     setPrincipal({ ...INITIAL_MEAL });
     setViewMode('form');
@@ -464,8 +521,8 @@ const MenuChecklist: React.FC = () => {
       
       // Avança para o próximo turno/dia após um breve delay para o usuário ver o feedback de sucesso
       setTimeout(() => {
-        advanceToNextTurn();
-        startNewRecord();
+        const nextDate = advanceToNextTurn();
+        startNewRecord(nextDate);
         setShowSuccess(false);
       }, 1500);
       
@@ -507,10 +564,10 @@ const MenuChecklist: React.FC = () => {
                   <>
                     <div className="bg-gray-50 p-2 rounded-2xl border border-gray-100 flex gap-1">
                       {[1, 2, 3, 4, 5].map(w => (
-                        <button key={w} onClick={() => setSelectedWeek(w)} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${selectedWeek === w ? 'bg-emerald-600 text-white' : 'text-gray-400 hover:text-emerald-600'}`}>Sem {w}</button>
+                        <button key={w} onClick={() => handleSelectWeek(w)} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${selectedWeek === w ? 'bg-emerald-600 text-white' : 'text-gray-400 hover:text-emerald-600'}`}>Sem {w}</button>
                       ))}
                     </div>
-                    <select value={selectedDay} onChange={(e) => setSelectedDay(e.target.value)} className="bg-gray-50 border border-gray-100 rounded-2xl px-4 py-2 text-xs font-black uppercase outline-none focus:border-emerald-500">
+                    <select value={selectedDay} onChange={(e) => handleSelectDay(e.target.value)} className="bg-gray-50 border border-gray-100 rounded-2xl px-4 py-2 text-xs font-black uppercase outline-none focus:border-emerald-500">
                       {['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'].map(d => <option key={d}>{d}</option>)}
                     </select>
                     <select
@@ -548,7 +605,7 @@ const MenuChecklist: React.FC = () => {
                     <button onClick={() => setIsLocked(false)} className="px-6 py-2 bg-yellow-500 text-white rounded-2xl text-[10px] font-black uppercase hover:bg-yellow-600 transition-all shadow-lg">
                       Editar Registro
                     </button>
-                    <button onClick={startNewRecord} className="px-6 py-2 bg-emerald-600 text-white rounded-2xl text-[10px] font-black uppercase hover:bg-emerald-700 transition-all shadow-lg">
+                    <button onClick={() => startNewRecord()} className="px-6 py-2 bg-emerald-600 text-white rounded-2xl text-[10px] font-black uppercase hover:bg-emerald-700 transition-all shadow-lg">
                       Novo Registro
                     </button>
                   </>
@@ -805,7 +862,9 @@ const MenuChecklist: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {sortedHistory.length > 0 ? sortedHistory.map(record => (
+              {sortedHistory.length > 0 ? sortedHistory.map(record => {
+                const recordWeek = detectMenuWeekFromDish(record.principal?.dishName);
+                return (
                 <div
                   key={record.id}
                   className="bg-white p-6 rounded-[2rem] border border-gray-100 hover:border-emerald-300 hover:shadow-lg transition-all group relative overflow-hidden flex flex-col justify-between"
@@ -821,7 +880,14 @@ const MenuChecklist: React.FC = () => {
                       </div>
                       <div>
                         <p className="text-[10px] font-black text-emerald-600 uppercase tracking-widest">Documento Registrado</p>
-                        <p className="text-sm font-black text-gray-900">{formatRecordDate(record.date)}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-black text-gray-900">{formatRecordDate(record.date)}</p>
+                          {recordWeek && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-100 text-[9px] font-black uppercase">
+                              {recordWeek}ª Sem
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -903,7 +969,8 @@ const MenuChecklist: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              )) : (
+                );
+              }) : (
                 <div className="col-span-full py-20 text-center flex flex-col items-center gap-4">
                   <div className="p-6 bg-gray-50 rounded-full text-gray-200">
                     <History size={48} />
