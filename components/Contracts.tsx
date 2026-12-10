@@ -136,6 +136,23 @@ const Contracts: React.FC = () => {
 
       if (eventsError) throw eventsError;
 
+      // Fetch Payment Guide Totals per Contract (para Total Executado respeitar preços históricos de cada entrega)
+      const { data: allGuidesData } = await supabase
+        .from('payment_guides')
+        .select('contract_id, total_value');
+
+      const totalsMap: Record<string, { total: number; count: number }> = {};
+      (allGuidesData || []).forEach((g: any) => {
+        if (!g.contract_id) return;
+        if (!totalsMap[g.contract_id]) {
+          totalsMap[g.contract_id] = { total: 0, count: 0 };
+        }
+        totalsMap[g.contract_id].total =
+          Math.round((totalsMap[g.contract_id].total + (Number(g.total_value) || 0)) * 100) / 100;
+        totalsMap[g.contract_id].count += 1;
+      });
+      setGuideTotalsByContract(totalsMap);
+
       // Format Contracts
       const formattedContracts: Contract[] = contractsData.map((c: any) => ({
         id: c.id,
@@ -276,6 +293,8 @@ const Contracts: React.FC = () => {
   const [editGuideModal, setEditGuideModal] = useState<any | null>(null);
   const [editBatchDeliveryData, setEditBatchDeliveryData] = useState<Record<string, number>>({});
   const [originalBatchDeliveryData, setOriginalBatchDeliveryData] = useState<Record<string, number>>({});
+  const [editGuideItemPrices, setEditGuideItemPrices] = useState<Record<string, number>>({});
+  const [originalGuideItemPrices, setOriginalGuideItemPrices] = useState<Record<string, number>>({});
   const [editReceiptDate, setEditReceiptDate] = useState<string>('');
   const [editOrderNumber, setEditOrderNumber] = useState<string>('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
@@ -305,6 +324,7 @@ const Contracts: React.FC = () => {
 
   // Guide History State
   const [paymentGuides, setPaymentGuides] = useState<any[]>([]);
+  const [guideTotalsByContract, setGuideTotalsByContract] = useState<Record<string, { total: number; count: number }>>({});
   const [isLoadingGuides, setIsLoadingGuides] = useState(false);
   const [activeTab, setActiveTab] = useState<'ITEMS' | 'LOG' | 'GUIDES' | 'EXTRACTS' | 'ORDERS'>('ITEMS');
   const [contractOrders, setContractOrders] = useState<any[]>([]);
@@ -648,9 +668,20 @@ const Contracts: React.FC = () => {
   }, [selectedContract, itemFilter]);
 
   const calculateContractStats = (contract: Contract) => {
-    const totalValue = contract.items.reduce((acc, item) => acc + (item.contractedQuantity * item.unitPrice), 0);
-    const totalSpent = contract.items.reduce((acc, item) => acc + (item.acquiredQuantity * item.unitPrice), 0);
-    const remainingValue = totalValue - totalSpent;
+    const guideSummary = guideTotalsByContract[contract.id];
+    const hasGuides = Boolean(guideSummary && guideSummary.count > 0);
+    const remainingValue = Math.round(
+      contract.items.reduce(
+        (acc, item) => acc + (Math.max(0, item.contractedQuantity - item.acquiredQuantity) * item.unitPrice),
+        0
+      ) * 100
+    ) / 100;
+    const totalSpent = hasGuides
+      ? guideSummary.total
+      : Math.round(contract.items.reduce((acc, item) => acc + (item.acquiredQuantity * item.unitPrice), 0) * 100) / 100;
+    const totalValue = hasGuides
+      ? Math.round((totalSpent + remainingValue) * 100) / 100
+      : Math.round(contract.items.reduce((acc, item) => acc + (item.contractedQuantity * item.unitPrice), 0) * 100) / 100;
 
     const today = new Date();
     const end = new Date(contract.endDate);
@@ -721,7 +752,15 @@ const Contracts: React.FC = () => {
         .order('created_at', { ascending: true });
 
       if (error) throw error;
-      setPaymentGuides(data || []);
+      const guidesList = data || [];
+      setPaymentGuides(guidesList);
+      setGuideTotalsByContract(prev => ({
+        ...prev,
+        [contractId]: {
+          count: guidesList.length,
+          total: Math.round(guidesList.reduce((sum: number, g: any) => sum + (Number(g.total_value) || 0), 0) * 100) / 100
+        }
+      }));
     } catch (err: any) {
       console.error("Erro ao buscar guias:", err);
     } finally {
@@ -1788,13 +1827,19 @@ const Contracts: React.FC = () => {
       if (error) throw error;
 
       const itemsMap: Record<string, number> = {};
+      const pricesMap: Record<string, number> = {};
       items.forEach((i: any) => {
         itemsMap[i.contract_item_id] = i.quantity;
+        if (i.unit_price !== undefined && i.unit_price !== null) {
+          pricesMap[i.contract_item_id] = Number(i.unit_price);
+        }
       });
 
       setOriginalBatchDeliveryData(itemsMap);
       setEditBatchDeliveryData({ ...itemsMap });
-      setEditReceiptDate(guide.issue_date || getLocalDateString());
+      setOriginalGuideItemPrices(pricesMap);
+      setEditGuideItemPrices({ ...pricesMap });
+      setEditReceiptDate((guide.issue_date ? String(guide.issue_date).split('T')[0] : '') || getLocalDateString());
       setEditOrderNumber(guide.order_number || '');
       setEditGuideModal(guide);
     } catch (err: any) {
@@ -1818,19 +1863,28 @@ const Contracts: React.FC = () => {
       const guideItemsToUpsert = [];
       const guideItemsToDelete = [];
       let itemsUpdatedCount = 0;
+      let priceChanged = false;
 
       for (const item of contract.items) {
         const oldQty = originalBatchDeliveryData[item.id] || 0;
         const newQty = editBatchDeliveryData[item.id] || 0;
         const delta = newQty - oldQty;
+        const effectiveUnitPrice =
+          editGuideItemPrices[item.id] !== undefined && Number.isFinite(Number(editGuideItemPrices[item.id]))
+            ? Number(editGuideItemPrices[item.id])
+            : item.unitPrice;
+        const origPrice = originalGuideItemPrices[item.id];
+        if (origPrice !== undefined && Math.abs(effectiveUnitPrice - origPrice) > 0.0001) {
+          priceChanged = true;
+        }
 
         if (newQty > 0) {
-          newTotalValue += newQty * item.unitPrice;
+          newTotalValue += newQty * effectiveUnitPrice;
           guideItemsToUpsert.push({
             guide_id: editGuideModal.id,
             contract_item_id: item.id,
             quantity: newQty,
-            unit_price: item.unitPrice
+            unit_price: effectiveUnitPrice
           });
         } else if (oldQty > 0 && newQty === 0) {
           guideItemsToDelete.push(item.id);
@@ -1846,6 +1900,8 @@ const Contracts: React.FC = () => {
           itemsUpdatedCount++;
         }
       }
+
+      newTotalValue = Math.round(newTotalValue * 100) / 100;
 
       if (guideItemsToDelete.length > 0) {
         const { error: delError } = await supabase
@@ -1880,8 +1936,8 @@ const Contracts: React.FC = () => {
 
       if (guideUpdateError) throw guideUpdateError;
 
-      if (itemsUpdatedCount > 0 || editReceiptDate !== editGuideModal.issue_date) {
-        await addExecutionEvent(selectedContractId, 'ADITIVO', `Edição de Guia: ${editGuideModal.guide_number}`, newTotalValue - editGuideModal.total_value, editReceiptDate);
+      if (itemsUpdatedCount > 0 || priceChanged || editReceiptDate !== editGuideModal.issue_date) {
+        await addExecutionEvent(selectedContractId, 'ADITIVO', `Edição de Guia: ${editGuideModal.guide_number}`, Math.round((newTotalValue - editGuideModal.total_value) * 100) / 100, editReceiptDate);
       }
 
       setContracts(prev => prev.map(c => {
@@ -4101,6 +4157,7 @@ const Contracts: React.FC = () => {
                 <tr className="bg-gray-50 text-[10px] font-black text-gray-400 uppercase border-b border-gray-100">
                   <th className="px-6 py-4">Produto</th>
                   <th className="px-6 py-4 text-center">Unidade</th>
+                  <th className="px-6 py-4 text-center">Preço Un. na Guia (R$)</th>
                   <th className="px-6 py-4 text-center">Saldo Restante Atual</th>
                   <th className="px-6 py-4 text-center">Quantidade na Guia</th>
                 </tr>
@@ -4109,12 +4166,40 @@ const Contracts: React.FC = () => {
                 {selectedContract.items.map(item => {
                   const originalQty = originalBatchDeliveryData[item.id] || 0;
                   const currentQty = Number(editBatchDeliveryData[item.id]) || 0;
+                  const effectivePrice =
+                    editGuideItemPrices[item.id] !== undefined
+                      ? editGuideItemPrices[item.id]
+                      : item.unitPrice;
+                  const isHistoricalPrice =
+                    originalGuideItemPrices[item.id] !== undefined &&
+                    Math.abs(effectivePrice - item.unitPrice) > 0.001;
                   const remaining = item.contractedQuantity - item.acquiredQuantity + originalQty;
                   const isException = true;
                   return (
                     <tr key={item.id} className="hover:bg-gray-50/50 transition-colors">
-                      <td className="px-6 py-5"><p className="font-black text-gray-900 text-xs uppercase">{item.description}</p></td>
+                      <td className="px-6 py-5">
+                        <p className="font-black text-gray-900 text-xs uppercase">{item.description}</p>
+                        {isHistoricalPrice && (
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-black uppercase">
+                            Preço preservado da entrega (atual: R$ {item.unitPrice.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                          </span>
+                        )}
+                      </td>
                       <td className="px-6 py-5 text-center"><p className="font-bold text-gray-500 text-xs uppercase">{item.unit}</p></td>
+                      <td className="px-6 py-5 text-center">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={effectivePrice ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value === '' ? 0 : Number(e.target.value);
+                            setEditGuideItemPrices(prev => ({ ...prev, [item.id]: val }));
+                          }}
+                          className="w-24 p-2 bg-white border border-gray-200 rounded-lg text-center font-black text-emerald-700 outline-none focus:border-blue-500"
+                          title="Preço unitário aplicado nesta guia específica (preserva o preço da data da entrega)"
+                        />
+                      </td>
                       <td className="px-6 py-5 text-center"><p className="font-black text-gray-600 text-xs">{isException ? 'Sem Limite' : formatQuantity(remaining)}</p></td>
                       <td className="px-6 py-5 flex justify-center">
                         <input type="number" min="0" max={isException ? undefined : remaining} step="any" value={currentQty || ""} onChange={(e) => setEditBatchDeliveryData(prev => ({ ...prev, [item.id]: Number(e.target.value) }))} className="w-24 p-2 bg-white border border-gray-200 rounded-lg text-center font-black text-blue-700 outline-none focus:border-blue-500" placeholder="0" />
@@ -4130,7 +4215,8 @@ const Contracts: React.FC = () => {
               <p className="text-[10px] font-black text-blue-300 uppercase tracking-widest mb-1">Novo Valor Total</p>
               <p className="text-4xl font-black text-white">R$ {Object.entries(editBatchDeliveryData).reduce((sum, [itemId, qty]) => {
                 const item = selectedContract.items.find(i => i.id === itemId);
-                return sum + ((qty as number) * ((item?.unitPrice as number) || 0));
+                const price = editGuideItemPrices[itemId] !== undefined ? Number(editGuideItemPrices[itemId]) : ((item?.unitPrice as number) || 0);
+                return sum + ((qty as number) * price);
               }, 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
             </div>
             <button type="submit" disabled={isSavingEdit} className="w-full md:w-auto px-12 py-5 bg-white text-blue-900 rounded-2xl font-black uppercase text-sm tracking-widest shadow-xl hover:bg-blue-50 transition-all flex items-center justify-center gap-3 disabled:opacity-50">

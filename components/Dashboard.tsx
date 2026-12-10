@@ -164,11 +164,16 @@ const Dashboard: React.FC = () => {
         expiringSoonCount++;
       }
 
+      const gStats = perContractGuideStats[c.id];
+      const hasGuides = Boolean(gStats && gStats.guidesCount > 0);
+      let contractRemaining = 0;
+      let contractFallbackGlobal = 0;
+      let contractFallbackSpent = 0;
+
       (c.items || []).forEach(item => {
-        const val = item.contractedQuantity * item.unitPrice;
-        const spent = item.acquiredQuantity * item.unitPrice;
-        globalValue += val;
-        totalSpent += spent;
+        contractFallbackGlobal += item.contractedQuantity * item.unitPrice;
+        contractFallbackSpent += item.acquiredQuantity * item.unitPrice;
+        contractRemaining += Math.max(0, item.contractedQuantity - item.acquiredQuantity) * item.unitPrice;
         const consumedPercent = item.contractedQuantity > 0 ? (item.acquiredQuantity / item.contractedQuantity) * 100 : 0;
         if (consumedPercent > 70) {
           criticalContractItems.push({
@@ -179,6 +184,11 @@ const Dashboard: React.FC = () => {
           });
         }
       });
+
+      const contractSpent = hasGuides ? gStats.totalGuidesValue : contractFallbackSpent;
+      const contractGlobal = hasGuides ? contractSpent + contractRemaining : contractFallbackGlobal;
+      totalSpent += contractSpent;
+      globalValue += contractGlobal;
     });
 
     // Totais Consolidados de Guias de Recebimento
@@ -212,7 +222,7 @@ const Dashboard: React.FC = () => {
       paidGuidesCount,
       totalGuidesCount: paymentGuides.length
     };
-  }, [contracts, paymentGuides]);
+  }, [contracts, paymentGuides, perContractGuideStats]);
 
   const chartData = [
     { name: 'Valor Executado (Recebido)', valor: stats.totalSpent },

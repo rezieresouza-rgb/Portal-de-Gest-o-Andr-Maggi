@@ -58,6 +58,26 @@ const formatQuantity = (val: number) => {
   return val.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 };
 
+const CONTRACT_005_REALIGNMENT_DATE = '2026-06-25';
+
+const getEffectiveContractUnitPrice = (
+  contractNumber: string | undefined,
+  itemDescription: string,
+  currentUnitPrice: number,
+  referenceDate: string
+): number => {
+  const num = (contractNumber || '').toUpperCase();
+  const dateOnly = (referenceDate || '').split('T')[0];
+  if (num.includes('005/2026') && dateOnly && dateOnly < CONTRACT_005_REALIGNMENT_DATE) {
+    const desc = (itemDescription || '').toUpperCase();
+    if (desc.includes('CARNE EM CUBOS')) return 30.77;
+    if (desc.includes('CARNE MOIDA') || desc.includes('CARNE MOÍDA')) return 33.45;
+    if (desc.includes('CARNE EM ISCAS')) return 29.90;
+    if (desc.includes('OVO DE GALINHA')) return 9.40;
+  }
+  return currentUnitPrice;
+};
+
 const Orders: React.FC = () => {
   const { addToast } = useToast();
   const [viewMode, setViewMode] = useState<'form' | 'history'>('form');
@@ -361,7 +381,7 @@ const Orders: React.FC = () => {
         contractItemId: item.id,
         description: item.description,
         unit: item.unit,
-        unitPrice: item.unitPrice,
+        unitPrice: getEffectiveContractUnitPrice(contract.number, item.description, item.unitPrice, orderDate),
         requestedQuantity: 0,
         brand: item.brand || "",
         selected: item.id === highlightItemId
@@ -386,6 +406,26 @@ const Orders: React.FC = () => {
     }
   };
 
+  // Atualiza preços vigentes conforme a data de emissão em novos pedidos (ex.: realinhamento CT 005/2026 em 25/06/2026)
+  useEffect(() => {
+    if (editingOrder || !selectedContract) return;
+    setLocalItems(prev =>
+      prev.map(item => {
+        const contractItem = selectedContract.items.find(ci => ci.id === item.contractItemId);
+        if (!contractItem) return item;
+        const effectivePrice = getEffectiveContractUnitPrice(
+          selectedContract.number,
+          contractItem.description,
+          contractItem.unitPrice,
+          orderDate
+        );
+        return Math.abs(item.unitPrice - effectivePrice) > 0.0001
+          ? { ...item, unitPrice: effectivePrice }
+          : item;
+      })
+    );
+  }, [orderDate, selectedContract, editingOrder]);
+
   const handleEditOrder = (order: Order) => {
     try {
       // 1. Set Basic State
@@ -406,17 +446,27 @@ const Orders: React.FC = () => {
         const contract = contracts.find(c => c.id === contractId);
 
         if (contract) {
-          // 3. Rebuild Items with Adjusted Balance
+          // 3. Rebuild Items with Adjusted Balance (preservando o preço histórico gravado no pedido)
           const mergedItems = contract.items.map(cItem => {
-            const orderItem = order.items.find((oi: any) => oi.description === cItem.description);
+            const orderItem: any = order.items.find(
+              (oi: any) =>
+                oi.contractItemId === cItem.id ||
+                oi.contract_item_id === cItem.id ||
+                oi.description === cItem.description
+            );
 
             const qty = orderItem ? orderItem.quantity : 0;
+            const rawOrderPrice = orderItem?.unit_price ?? orderItem?.unitPrice;
+            const preservedPrice =
+              rawOrderPrice !== undefined && rawOrderPrice !== null
+                ? Number(rawOrderPrice)
+                : getEffectiveContractUnitPrice(contract.number, cItem.description, cItem.unitPrice, order.issueDate);
 
             return {
               contractItemId: cItem.id,
               description: cItem.description,
               unit: cItem.unit,
-              unitPrice: cItem.unitPrice,
+              unitPrice: preservedPrice,
               requestedQuantity: qty,
               brand: cItem.brand || "",
               selected: qty > 0
@@ -1040,7 +1090,30 @@ const Orders: React.FC = () => {
                             </span>
                           </div>
                         </td>
-                        <td className="p-3 text-center font-black uppercase">R$ {item.unitPrice.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td className="p-3 text-center font-black uppercase">
+                          <div className="flex flex-col items-center gap-1 no-print">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={item.unitPrice}
+                              onChange={(e) => {
+                                const parsed = e.target.value === '' ? 0 : Number(e.target.value);
+                                updateLocalItem(item.contractItemId, 'unitPrice', Number.isFinite(parsed) ? parsed : 0);
+                              }}
+                              className="w-24 border border-gray-300 p-1.5 text-center font-black rounded-lg outline-none focus:border-emerald-500 text-gray-900"
+                              title="Valor unitário aplicado neste pedido (preserva preço histórico)"
+                            />
+                            {contractItem && Math.abs(item.unitPrice - contractItem.unitPrice) > 0.001 && (
+                              <span className="text-[7px] font-black bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded uppercase">
+                                Preço histórico
+                              </span>
+                            )}
+                          </div>
+                          <span className="hidden pdf-show">
+                            R$ {item.unitPrice.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </td>
                         <td className="p-3 text-center bg-emerald-50/30">
                           <div className="flex flex-col items-center gap-1">
                             <input
