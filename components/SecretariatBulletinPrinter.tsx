@@ -12,8 +12,14 @@ import {
    FileDown,
    X,
    Loader2,
-   AlertCircle
+   AlertCircle,
+   QrCode,
+   Copy,
+   Check,
+   ExternalLink,
+   MessageCircle
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { supabase } from '../supabaseClient';
 import { computeSubjectAverages } from '../utils/seducGrades';
 
@@ -21,6 +27,9 @@ const SecretariatBulletinPrinter: React.FC = () => {
    const [selectedClass, setSelectedClass] = useState('');
    const [selectedBimestre, setSelectedBimestre] = useState('1º BIMESTRE');
    const [recoveryFilter, setRecoveryFilter] = useState<'ALL' | 'RECOVERY_MA' | 'RECOVERY_MF'>('ALL');
+   const [showParentPortalModal, setShowParentPortalModal] = useState(false);
+   const [copiedPortalLink, setCopiedPortalLink] = useState(false);
+   const parentPortalUrl = `${typeof window !== 'undefined' ? window.location.origin : 'https://portal-de-gest-o-andr-maggi.vercel.app'}/aluno`;
    const [isGenerating, setIsGenerating] = useState(false);
    const [isLoading, setIsLoading] = useState(false);
    const [availableClassrooms, setAvailableClassrooms] = useState<any[]>([]);
@@ -419,6 +428,15 @@ const SecretariatBulletinPrinter: React.FC = () => {
                   <option value="RECOVERY_MF">📋 Prova Final SEDUC — MF &lt; 6,0 ({recoveryStats.mfCount})</option>
                </select>
                <button
+                  type="button"
+                  onClick={() => setShowParentPortalModal(true)}
+                  className="px-5 py-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all flex items-center gap-2"
+                  title="Compartilhar link e QR Code do Portal do Aluno para pais"
+               >
+                  <QrCode size={16} />
+                  Portal Pais (Link / QR)
+               </button>
+               <button
                   onClick={handlePrint}
                   disabled={isGenerating || displayedStudents.length === 0}
                   className="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-xl hover:bg-indigo-700 active:scale-95 transition-all flex items-center gap-2 disabled:opacity-40"
@@ -473,6 +491,79 @@ const SecretariatBulletinPrinter: React.FC = () => {
                ))}
             </div>
          </div>
+
+         {/* MODAL DE COMPARTILHAMENTO DO PORTAL DO ALUNO / FAMÍLIA */}
+         {showParentPortalModal && (
+            <div className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+               <div className="bg-white rounded-[2rem] w-full max-w-md p-6 sm:p-8 shadow-2xl space-y-5 relative animate-in zoom-in-95 duration-200">
+                  <button
+                     type="button"
+                     onClick={() => setShowParentPortalModal(false)}
+                     className="absolute top-5 right-5 p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-xl transition-all"
+                  >
+                     <X size={18} />
+                  </button>
+
+                  <div className="text-center space-y-2">
+                     <div className="inline-flex p-3 bg-emerald-50 text-emerald-600 rounded-2xl">
+                        <GraduationCap size={28} />
+                     </div>
+                     <h4 className="text-lg font-black text-gray-900 uppercase tracking-tight">
+                        Portal do Aluno / Família
+                     </h4>
+                     <p className="text-xs text-gray-500 font-medium">
+                        Envie o link ou QR Code aos pais. Eles consultam o boletim usando o <strong>Código do Aluno (Sigeduca)</strong> e a <strong>Data de Nascimento</strong>.
+                     </p>
+                  </div>
+
+                  <div className="flex justify-center p-5 bg-gray-50 rounded-2xl border border-gray-200">
+                     <QRCodeSVG value={parentPortalUrl} size={180} level="M" includeMargin />
+                  </div>
+
+                  <div className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-xl p-2.5">
+                     <input
+                        type="text"
+                        readOnly
+                        value={parentPortalUrl}
+                        className="flex-1 bg-transparent text-xs font-bold text-gray-700 outline-none truncate"
+                     />
+                     <button
+                        type="button"
+                        onClick={() => {
+                           navigator.clipboard?.writeText(parentPortalUrl);
+                           setCopiedPortalLink(true);
+                           setTimeout(() => setCopiedPortalLink(false), 2500);
+                        }}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black uppercase flex items-center gap-1 shrink-0 transition-all"
+                     >
+                        {copiedPortalLink ? <Check size={13} /> : <Copy size={13} />}
+                        {copiedPortalLink ? 'Copiado!' : 'Copiar'}
+                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                     <a
+                        href={`https://wa.me/?text=${encodeURIComponent(
+                           `📚 *E.E. André Antônio Maggi — Boletim Escolar Online*\n\nSenhores pais e responsáveis, já está disponível o Portal do Aluno e da Família para consulta do boletim escolar!\n\n🔗 Acesse: ${parentPortalUrl}\n\nPara entrar, informe o *Código do Aluno (Sigeduca)* e a *Data de Nascimento* do estudante.`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+                     >
+                        <MessageCircle size={15} /> Enviar WhatsApp
+                     </a>
+                     <a
+                        href={parentPortalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="py-3 px-4 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+                     >
+                        <ExternalLink size={15} /> Abrir Portal
+                     </a>
+                  </div>
+               </div>
+            </div>
+         )}
 
          <style>{`
          .no-spinners::-webkit-outer-spin-button,

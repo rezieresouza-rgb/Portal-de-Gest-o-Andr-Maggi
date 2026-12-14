@@ -19,9 +19,10 @@ import { resolveOfficialStaffRole } from '../utils/signatureService';
 
 interface LoginProps {
   onLogin: (user: AuthUser) => void;
+  onOpenStudentPortal?: () => void;
 }
 
-const Login: React.FC<LoginProps> = ({ onLogin }) => {
+const Login: React.FC<LoginProps> = ({ onLogin, onOpenStudentPortal }) => {
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -279,7 +280,16 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
             </button>
 
             <div className="pt-6 border-t border-white/10 flex flex-col gap-3">
-              <div className="flex justify-center mt-2">
+              {onOpenStudentPortal && (
+                <button
+                  type="button"
+                  onClick={onOpenStudentPortal}
+                  className="w-full py-3.5 px-4 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 hover:text-white rounded-2xl font-black uppercase text-[10px] tracking-[0.15em] transition-all flex items-center justify-center gap-2"
+                >
+                  <GraduationCap size={16} /> Portal do Aluno / Família (Boletim)
+                </button>
+              )}
+              <div className="flex justify-center mt-1">
                 <button
                   type="button"
                   onClick={() => setShowForgotModal(true)}

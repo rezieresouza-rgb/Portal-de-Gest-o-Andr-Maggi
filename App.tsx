@@ -24,6 +24,7 @@ import Hub from './components/Hub';
 import Login from './components/Login';
 import PublicEnvironmentView from './components/PublicEnvironmentView';
 import PublicDocumentVerifier from './components/PublicDocumentVerifier';
+import StudentParentPortal from './components/StudentParentPortal';
 import { User } from './types';
 import { ArrowLeft, Settings as SettingsIcon } from 'lucide-react';
 import { ToastProvider } from './components/Toast';
@@ -199,6 +200,44 @@ const App: React.FC = () => {
     }
   });
 
+  const checkIsStudentPortalUrl = () => {
+    try {
+      const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (path === '/aluno' || path === '/boletim' || path === '/portal-aluno') {
+        return true;
+      }
+      const params = new URLSearchParams(window.location.search);
+      const portalParam = (params.get('portal') || '').toLowerCase();
+      return portalParam === 'aluno' || portalParam === 'familia' || params.get('boletim') === '1';
+    } catch {
+      return false;
+    }
+  };
+
+  const [isStudentPortalOpen, setIsStudentPortalOpen] = useState<boolean>(checkIsStudentPortalUrl);
+
+  const openStudentPortal = useCallback(() => {
+    setIsStudentPortalOpen(true);
+    try {
+      window.history.pushState({}, '', '/aluno');
+    } catch {}
+  }, []);
+
+  const closeStudentPortal = useCallback(() => {
+    setIsStudentPortalOpen(false);
+    try {
+      window.history.pushState({}, '', '/');
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setIsStudentPortalOpen(checkIsStudentPortalUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Escuta query parameters para ler redirecionamentos de QR Code
   useEffect(() => {
     try {
@@ -315,12 +354,20 @@ const App: React.FC = () => {
     );
   }
 
+  if (isStudentPortalOpen) {
+    return (
+      <ErrorBoundary>
+        <StudentParentPortal onBackToStaffLogin={closeStudentPortal} />
+      </ErrorBoundary>
+    );
+  }
+
   if (!user) {
     return (
       <ErrorBoundary>
         <AcademicYearProvider>
           <ToastProvider>
-          <Login onLogin={handleLogin} />
+          <Login onLogin={handleLogin} onOpenStudentPortal={openStudentPortal} />
         </ToastProvider>
         </AcademicYearProvider>
       </ErrorBoundary>
