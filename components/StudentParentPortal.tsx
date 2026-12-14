@@ -16,7 +16,6 @@ import {
   BookOpen,
   Clock,
   User,
-  Info,
   Star
 } from 'lucide-react';
 import {
@@ -50,29 +49,23 @@ const getScoreColorClass = (val: number | null | undefined): string => {
   return 'text-rose-600';
 };
 
-const getStatusBadge = (status: string) => {
-  switch (status) {
-    case 'APTO':
-      return {
-        label: 'Apto',
-        className: 'bg-emerald-50 text-emerald-700 border-emerald-200'
-      };
-    case 'RECUPERACAO':
-      return {
-        label: 'Recuperação',
-        className: 'bg-amber-50 text-amber-800 border-amber-200'
-      };
-    case 'PROVA_FINAL':
-      return {
-        label: 'Recuperação / PF',
-        className: 'bg-rose-50 text-rose-700 border-rose-200'
-      };
-    default:
-      return {
-        label: 'Pendente',
-        className: 'bg-gray-50 text-gray-500 border-gray-200'
-      };
+const getStatusBadge = (status: string, mf?: number | null) => {
+  if (status === 'PENDENTE' || mf === null || mf === undefined) {
+    return {
+      label: 'Pendente',
+      className: 'bg-gray-50 text-gray-500 border-gray-200'
+    };
   }
+  if (mf < 6.0 || status === 'PROVA_FINAL') {
+    return {
+      label: 'Em Recuperação',
+      className: 'bg-rose-50 text-rose-700 border-rose-200'
+    };
+  }
+  return {
+    label: 'Aprovado',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  };
 };
 
 const getBehaviorColorClass = (score: number): string => {
@@ -132,18 +125,39 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
       evaluated.length > 0
         ? roundHalfUp2(evaluated.reduce((acc, s) => acc + (s.ma || 0), 0) / evaluated.length)
         : null;
-    const attentionCount = computedSubjects.filter(
-      (s) => s.status === 'RECUPERACAO' || s.status === 'PROVA_FINAL'
-    ).length;
-    const finalExamCount = computedSubjects.filter((s) => s.status === 'PROVA_FINAL').length;
+    const recoverySubjects = computedSubjects
+      .filter((s) => s.mf !== null && s.mf < 6.0)
+      .map((s) => s.subject);
+    const has4thBimestre =
+      maxBimestreIndex === 3 &&
+      computedSubjects.some((s) => s.bimestres['4º BIMESTRE'] !== null);
+
+    let overallStatus: 'PENDENTE' | 'APROVADO' | 'APROVADO_PARCIAL' | 'EM_RECUPERACAO' = 'PENDENTE';
+    let overallLabel = 'Em Lançamento';
+
+    if (evaluated.length > 0) {
+      if (recoverySubjects.length > 0) {
+        overallStatus = 'EM_RECUPERACAO';
+        overallLabel = 'Em Recuperação';
+      } else if (has4thBimestre) {
+        overallStatus = 'APROVADO';
+        overallLabel = 'Aprovado';
+      } else {
+        overallStatus = 'APROVADO_PARCIAL';
+        overallLabel = 'Aprovado (Parcial)';
+      }
+    }
 
     return {
       generalAverage,
       evaluatedCount: evaluated.length,
-      attentionCount,
-      finalExamCount
+      recoveryCount: recoverySubjects.length,
+      recoverySubjects,
+      has4thBimestre,
+      overallStatus,
+      overallLabel
     };
-  }, [bulletin, computedSubjects]);
+  }, [bulletin, computedSubjects, maxBimestreIndex]);
 
   const handleDownloadPdf = async () => {
     if (!bulletin) return;
@@ -430,6 +444,64 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
           </div>
         </section>
 
+        {/* Banner Destaque: APROVADO ou EM RECUPERAÇÃO */}
+        {computedSummary && computedSummary.overallStatus !== 'PENDENTE' && (
+          <section
+            className={`rounded-[1.75rem] p-5 sm:p-6 border-2 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+              computedSummary.overallStatus === 'EM_RECUPERACAO'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`p-3 rounded-2xl shrink-0 ${
+                  computedSummary.overallStatus === 'EM_RECUPERACAO'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-emerald-600 text-white'
+                }`}
+              >
+                {computedSummary.overallStatus === 'EM_RECUPERACAO' ? (
+                  <AlertCircle size={24} />
+                ) : (
+                  <CheckCircle2 size={24} />
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-widest opacity-70">
+                    {computedSummary.has4thBimestre ? 'Resultado Final' : 'Situação Parcial'}
+                  </span>
+                  <span
+                    className={`px-3 py-0.5 rounded-full text-xs font-black uppercase tracking-wider ${
+                      computedSummary.overallStatus === 'EM_RECUPERACAO'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-emerald-600 text-white'
+                    }`}
+                  >
+                    {computedSummary.overallLabel}
+                  </span>
+                </div>
+                {computedSummary.overallStatus === 'EM_RECUPERACAO' ? (
+                  <p className="text-xs sm:text-sm font-semibold leading-relaxed">
+                    Disciplina(s) com Média Final (MF) abaixo de 6,0:{' '}
+                    <strong className="uppercase">{computedSummary.recoverySubjects.join(', ')}</strong>.
+                    Procure a Coordenação Pedagógica para orientações sobre a recuperação.
+                  </p>
+                ) : computedSummary.overallStatus === 'APROVADO' ? (
+                  <p className="text-xs sm:text-sm font-semibold leading-relaxed">
+                    Parabéns! O(a) estudante atingiu Média Final (MF) ≥ 6,0 em todas as disciplinas avaliadas no ano letivo.
+                  </p>
+                ) : (
+                  <p className="text-xs sm:text-sm font-semibold leading-relaxed">
+                    Todas as disciplinas avaliadas estão com Média Final (MF) ≥ 6,0 até o momento (aguardando fechamento do 4º bimestre).
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Cards de Resumo */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-100 shadow-sm">
@@ -443,28 +515,34 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
           </div>
 
           <div className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-100 shadow-sm">
-            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Situação Acadêmica</p>
-            {computedSummary && computedSummary.evaluatedCount === 0 ? (
+            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">
+              {computedSummary?.has4thBimestre ? 'Resultado Final' : 'Situação'}
+            </p>
+            {!computedSummary || computedSummary.overallStatus === 'PENDENTE' ? (
               <>
                 <p className="text-lg sm:text-xl font-black text-gray-500 mt-1.5">Em Lançamento</p>
                 <p className="text-[10px] font-bold text-gray-400 mt-1">Aguardando notas</p>
               </>
-            ) : computedSummary && computedSummary.attentionCount === 0 ? (
+            ) : computedSummary.overallStatus === 'EM_RECUPERACAO' ? (
               <>
-                <p className="text-lg sm:text-xl font-black text-emerald-700 mt-1.5 flex items-center gap-1.5">
-                  <CheckCircle2 size={18} /> Satisfatório
+                <p className="text-lg sm:text-xl font-black text-rose-600 mt-1.5 uppercase">
+                  Em Recuperação
                 </p>
-                <p className="text-[10px] font-bold text-emerald-600/80 mt-1">Todas as médias ≥ 6,0</p>
+                <p className="text-[10px] font-bold text-rose-500 mt-1">
+                  {computedSummary.recoveryCount === 1
+                    ? '1 disciplina com MF < 6,0'
+                    : `${computedSummary.recoveryCount} disciplinas com MF < 6,0`}
+                </p>
               </>
             ) : (
               <>
-                <p className="text-lg sm:text-xl font-black text-rose-600 mt-1.5">
-                  Atenção ({computedSummary?.attentionCount})
+                <p className="text-lg sm:text-xl font-black text-emerald-700 mt-1.5 uppercase flex items-center gap-1.5">
+                  <CheckCircle2 size={18} /> {computedSummary.overallStatus === 'APROVADO' ? 'Aprovado' : 'Aprovado*'}
                 </p>
-                <p className="text-[10px] font-bold text-rose-500 mt-1">
-                  {computedSummary?.attentionCount === 1
-                    ? '1 disciplina abaixo de 6,0'
-                    : `${computedSummary?.attentionCount} disciplinas abaixo de 6,0`}
+                <p className="text-[10px] font-bold text-emerald-600/80 mt-1">
+                  {computedSummary.overallStatus === 'APROVADO'
+                    ? 'Todas as médias finais ≥ 6,0'
+                    : 'Parcial — médias ≥ 6,0'}
                 </p>
               </>
             )}
@@ -498,17 +576,6 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
             </p>
           </div>
         </section>
-
-        {/* Alerta orientativo para família caso haja disciplina em atenção */}
-        {computedSummary && computedSummary.attentionCount > 0 && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
-            <Info size={18} className="text-amber-700 shrink-0 mt-0.5" />
-            <div className="text-xs text-amber-900 leading-relaxed">
-              <strong className="uppercase">Acompanhamento Pedagógico:</strong> Há{' '}
-              <strong>{computedSummary.attentionCount}</strong> disciplina(s) com média anual abaixo de 6,0 no período selecionado. Recomendamos acompanhar as atividades de recuperação paralela junto à Coordenação Pedagógica da escola.
-            </div>
-          </div>
-        )}
 
         {/* Seletor de Período (Bimestres) */}
         <section className="bg-white rounded-[2rem] border border-gray-100 shadow-sm overflow-hidden">
@@ -563,7 +630,7 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
               </thead>
               <tbody className="divide-y divide-gray-100 text-xs">
                 {computedSubjects.map((row) => {
-                  const badge = getStatusBadge(row.status);
+                  const badge = getStatusBadge(row.status, row.mf);
                   return (
                     <tr key={row.subject} className="hover:bg-gray-50/70 transition-colors">
                       <td className="py-3.5 px-5 font-black text-gray-800 uppercase">
@@ -624,7 +691,7 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
           {/* VISÃO MOBILE: Cartões por Disciplina */}
           <div className="md:hidden divide-y divide-gray-100">
             {computedSubjects.map((row) => {
-              const badge = getStatusBadge(row.status);
+              const badge = getStatusBadge(row.status, row.mf);
               return (
                 <div key={row.subject} className="p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -750,7 +817,7 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
           </thead>
           <tbody>
             {computedSubjects.map((row) => {
-              const badge = getStatusBadge(row.status);
+              const badge = getStatusBadge(row.status, row.mf);
               return (
                 <tr key={row.subject}>
                   <td className="p-1.5 font-bold uppercase border border-black">{row.subject}</td>
@@ -780,6 +847,24 @@ const StudentParentPortal: React.FC<StudentParentPortalProps> = ({ onBackToStaff
             </tr>
           </tbody>
         </table>
+
+        {/* Resultado Final Oficial */}
+        <div className="border-2 border-black p-2.5 mb-3 bg-gray-100 flex justify-between items-center text-[9px] uppercase">
+          <div>
+            <span className="font-black">
+              {computedSummary?.has4thBimestre ? 'Resultado Final:' : 'Situação Parcial:'}{' '}
+            </span>
+            <span className="font-black text-[10px]">
+              {computedSummary?.overallLabel || 'Em Lançamento'}
+            </span>
+            {computedSummary && computedSummary.recoverySubjects.length > 0 && (
+              <span className="ml-2 font-bold">
+                ({computedSummary.recoverySubjects.join(', ')})
+              </span>
+            )}
+          </div>
+          <div className="font-bold">Critério SEDUC-MT: MF ≥ 6,0</div>
+        </div>
 
         {/* Resumo e Rodapé */}
         <div className="grid grid-cols-3 gap-2 text-[8px] border border-black p-2 bg-gray-50 mb-6">
