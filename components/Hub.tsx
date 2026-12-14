@@ -21,7 +21,8 @@ import {
   Scale,
   Music,
   Trophy,
-  Layers
+  Layers,
+  BookOpenCheck
 } from 'lucide-react';
 import { ModuleTypeExtended } from '../App';
 import { User, AccessLog } from '../types';
@@ -109,6 +110,7 @@ const Hub: React.FC<HubProps> = ({ user, onLogout, onModuleSelect, onUserUpdate 
   }, []);
 
   const allModules = [
+    { id: 'atribuicao', title: 'Quadros de Atribuição', status: 'Consulta', statusColor: 'indigo', icon: <BookOpenCheck size={20} />, allStaff: true },
     { id: 'secretariat', title: 'Secretaria', status: 'Processos OK', statusColor: 'indigo', icon: <Landmark size={20} /> },
     { id: 'merenda', title: 'Merenda Escolar', status: 'Estoque OK', statusColor: 'emerald', icon: <CookingPot size={20} /> },
     { id: 'finance', title: 'Financeiro', status: 'Saldo Ativo', statusColor: 'blue', icon: <Calculator size={20} /> },
@@ -137,6 +139,7 @@ const Hub: React.FC<HubProps> = ({ user, onLogout, onModuleSelect, onUserUpdate 
   const isAdmin = user?.role === 'GESTAO' || user?.role === 'ADMINISTRADOR';
   const allowedModules = allModules.filter(mod => {
     if (!user) return false;
+    if ((mod as any).allStaff) return true;
 
     // Restrição específica para a servidora Luzia conforme solicitado
     const isLuzia = user.name?.toUpperCase().includes('LUZIA') || 

@@ -14,6 +14,7 @@ import BuscaAtivaModule from './modules/BuscaAtivaModule';
 import PsychosocialModule from './modules/PsychosocialModule';
 import MediationModule from './modules/MediationModule';
 import SecretariatModule from './modules/SecretariatModule';
+import ClassAssignmentViewerModule from './modules/ClassAssignmentViewerModule';
 import SalaRecursosModule from './modules/SalaRecursosModule';
 import ProjetoApaModule from './modules/ProjetoApaModule';
 import CivicoMilitarModule from './modules/CivicoMilitarModule';
@@ -35,7 +36,7 @@ import { supabase } from './supabaseClient';
 
 const GamificationModule = React.lazy(() => import('./modules/GamificationModule'));
 
-export type ModuleTypeExtended = 'hub' | 'merenda' | 'finance' | 'library' | 'scheduling' | 'teacher' | 'pedagogical' | 'almoxarifado' | 'patrimonio' | 'limpeza' | 'infraestrutura' | 'busca_ativa' | 'psychosocial' | 'mediacao' | 'secretariat' | 'sala_recursos' | 'projeto_apa' | 'civico_militar' | 'training' | 'educarte' | 'settings' | 'gamification';
+export type ModuleTypeExtended = 'hub' | 'merenda' | 'finance' | 'library' | 'scheduling' | 'teacher' | 'pedagogical' | 'almoxarifado' | 'patrimonio' | 'limpeza' | 'infraestrutura' | 'busca_ativa' | 'psychosocial' | 'mediacao' | 'secretariat' | 'atribuicao' | 'sala_recursos' | 'projeto_apa' | 'civico_militar' | 'training' | 'educarte' | 'settings' | 'gamification';
 
 const App: React.FC = () => {
   const [isPending, startTransition] = useTransition();
@@ -70,7 +71,7 @@ const App: React.FC = () => {
       const validModules: ModuleTypeExtended[] = [
         'hub', 'merenda', 'finance', 'library', 'scheduling', 'teacher',
         'pedagogical', 'almoxarifado', 'patrimonio', 'limpeza', 'infraestrutura',
-        'busca_ativa', 'psychosocial', 'mediacao', 'secretariat', 'sala_recursos', 'projeto_apa', 'civico_militar', 'training', 'educarte', 'settings', 'gamification'
+        'busca_ativa', 'psychosocial', 'mediacao', 'secretariat', 'atribuicao', 'sala_recursos', 'projeto_apa', 'civico_militar', 'training', 'educarte', 'settings', 'gamification'
       ];
       if (validModules.includes(saved as ModuleTypeExtended)) {
         return saved as ModuleTypeExtended;
@@ -391,6 +392,7 @@ const App: React.FC = () => {
       case 'psychosocial': return <PsychosocialModule user={user} onExit={() => handleModuleChange('hub')} />;
       case 'mediacao': return <MediationModule user={user} onExit={() => handleModuleChange('hub')} />;
       case 'secretariat': return <SecretariatModule user={user} onExit={() => handleModuleChange('hub')} />;
+      case 'atribuicao': return <ClassAssignmentViewerModule user={user} onExit={() => handleModuleChange('hub')} />;
       case 'sala_recursos': return <SalaRecursosModule user={user} onExit={() => handleModuleChange('hub')} />;
       case 'projeto_apa': return <ProjetoApaModule user={user} onExit={() => handleModuleChange('hub')} onNavigateToLibraryApa={() => { localStorage.setItem('library_force_tab', 'apa'); handleModuleChange('library'); }} />;
       case 'civico_militar': return <CivicoMilitarModule user={user} onExit={() => handleModuleChange('hub')} />;

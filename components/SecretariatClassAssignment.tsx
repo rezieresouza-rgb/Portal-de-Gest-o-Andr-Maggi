@@ -26,7 +26,8 @@ import {
   Table,
   LayoutGrid,
   Minus,
-  FileText
+  FileText,
+  Lock
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabaseClient';
@@ -65,6 +66,7 @@ import AssignmentAtaPanel, {
 
 interface SecretariatClassAssignmentProps {
   user?: any;
+  readOnly?: boolean;
 }
 
 interface StaffOption {
@@ -170,9 +172,10 @@ const BOND_LABELS: Record<TeacherBondType, { label: string; color: string }> = {
   A_DEFINIR: { label: 'A Definir', color: 'bg-amber-50 text-amber-800 border-amber-200' }
 };
 
-const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({ user }) => {
+const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({ user, readOnly = false }) => {
   const [activeYear, setActiveYear] = useState<number>(2027);
   const [subTab, setSubTab] = useState<'matriz' | 'pacotes' | 'professores' | 'cargos' | 'ata' | 'estrutura'>('matriz');
+  const [matrixTeacherSearch, setMatrixTeacherSearch] = useState<string>('');
   const [plan, setPlan] = useState<ClassAssignmentPlan>(() => createDefaultAssignmentPlan(2027));
   const [loading, setLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -229,8 +232,16 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   const [newDiscHours, setNewDiscHours] = useState<number>(2);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Carrega servidores do RH (tabela staff) incluindo vínculo (entry_profile / contract_term)
+  // Garante que em modo somente leitura nunca fique em abas administrativas (Ata / Estrutura)
   useEffect(() => {
+    if (readOnly && (subTab === 'ata' || subTab === 'estrutura')) {
+      setSubTab('matriz');
+    }
+  }, [readOnly, subTab]);
+
+  // Carrega servidores do RH (tabela staff) incluindo vínculo (entry_profile / contract_term) — apenas em modo edição
+  useEffect(() => {
+    if (readOnly) return;
     const fetchStaff = async () => {
       try {
         const { data } = await supabase
@@ -259,7 +270,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       }
     };
     fetchStaff();
-  }, []);
+  }, [readOnly]);
 
   // Carrega plano do ano selecionado (Supabase primário -> civic_documents fallback -> localStorage -> seed 2027)
   useEffect(() => {
@@ -305,8 +316,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         }
       }
 
-      // 3. Fallback localStorage
-      if (!loaded) {
+      // 3. Fallback localStorage (apenas em modo edição, para que o modo consulta leia sempre a base oficial em nuvem)
+      if (!loaded && !readOnly) {
         try {
           const localRaw = localStorage.getItem(`${LOCAL_STORAGE_PREFIX}${activeYear}`);
           if (localRaw) {
@@ -351,7 +362,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Reconcilia automaticamente o vínculo (Efetivo x Contrato) de todos os pacotes e cargos com o cadastro oficial do RH (staff.entry_profile)
   useEffect(() => {
-    if (loading || staffOptions.length === 0) return;
+    if (readOnly || loading || staffOptions.length === 0) return;
     const syncKey = `${activeYear}::${staffOptions.length}`;
     if (syncedRhBondsKeyRef.current === syncKey) return;
     syncedRhBondsKeyRef.current = syncKey;
@@ -402,6 +413,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Helper para atualizar o plano localmente + backup imediato em localStorage
   const mutatePlan = (updater: (prev: ClassAssignmentPlan) => ClassAssignmentPlan) => {
+    if (readOnly) return;
     planVersionRef.current += 1;
     setPlan(prev => {
       const next = {
@@ -422,6 +434,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Salva o plano no Supabase (tabela dedicada + fallback civic_documents + localStorage)
   const handleSaveCloud = async (silentArg?: boolean | unknown) => {
+    if (readOnly) return;
     const isSilent = silentArg === true;
     if (isAutoSavingRef.current) return;
     isAutoSavingRef.current = true;
@@ -506,12 +519,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Auto-save silencioso na nuvem (2,5s após qualquer edição de aulas, cargos, pontuações ou ata)
   useEffect(() => {
-    if (loading || !hasUnsavedChanges || isSaving) return;
+    if (readOnly || loading || !hasUnsavedChanges || isSaving) return;
     const timer = window.setTimeout(() => {
       handleSaveCloud(true);
     }, 2500);
     return () => window.clearTimeout(timer);
-  }, [plan, hasUnsavedChanges, loading, isSaving]);
+  }, [plan, hasUnsavedChanges, loading, isSaving, readOnly]);
 
   // =========================================================================
   // CÁLCULOS DERIVADOS (100% EM TEMPO REAL)
@@ -1074,6 +1087,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   const handlePrintAta = async (opts?: { skipAutoArchive?: boolean }) => {
+    if (readOnly) return;
     setPrintingArchivedAta(null);
     setPrintScope('ata');
 
@@ -1114,6 +1128,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   const handlePrintArchivedAta = (archivedAta: ArchivedAssignmentAta) => {
+    if (readOnly) return;
     setPrintingArchivedAta(archivedAta);
     setPrintScope('ata');
     setTimeout(() => {
@@ -1300,6 +1315,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   const handleMatrixCellClick = (disciplineId: string, classroomId: string) => {
+    if (readOnly) return;
     const key = makeAllocationKey(disciplineId, classroomId);
     const currentPkgId = plan.allocations[key];
     const clickedDisc = disciplineMap.get(disciplineId);
@@ -1627,6 +1643,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   };
 
   const handleRestoreDefault2027 = () => {
+    if (readOnly) return;
     if (
       !window.confirm(
         `Restaurar o modelo original da Prévia Atribuição ${activeYear} (16 turmas, 8 disciplinas, 14 pacotes)? Alterações não salvas serão substituídas.`
@@ -1644,6 +1661,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
 
   // Importação direta de arquivo .xlsx no modelo Prévia Atribuição SEDUC-MT
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (readOnly) return;
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -1773,6 +1791,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
   // EXPORTAÇÃO EXCEL (.xlsx) COM 3 ABAS
   // =========================================================================
   const handleExportExcel = () => {
+    if (readOnly) return;
     const wb = XLSX.utils.book_new();
 
     // Aba 1: Quadro de Aulas (Matutino + Vespertino)
@@ -1921,7 +1940,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         ? plan.disciplines
         : plan.disciplines.filter(d => d.id === matrixDisciplineFilter);
 
-    const activeBrushPkg = brushPackageId ? packageMap.get(brushPackageId) : null;
+    const activeBrushPkg = !readOnly && brushPackageId ? packageMap.get(brushPackageId) : null;
+    const teacherHighlightQuery = readOnly ? normalizeText(matrixTeacherSearch) : '';
 
     return (
       <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
@@ -1944,8 +1964,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               {classes.length} turmas • {classes.length * schoolSummary.weeklyPerClass} aulas/semana
             </span>
           </div>
-          <span className="text-[11px] font-bold text-slate-500">
-            {isEraserActive
+          <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
+            {readOnly ? (
+              <>
+                <Lock size={12} className="text-slate-400" /> Modo Consulta — Somente Leitura
+              </>
+            ) : isEraserActive
               ? 'Modo Borracha ativo: clique nas células para limpar'
               : activeBrushPkg
                 ? (isAdditionalBrushMode || activeBrushPkg.isAdditional) && activeBrushPkg.teacherName.trim()
@@ -2008,6 +2032,52 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       const pkg = pkgId ? packageMap.get(pkgId) : null;
                       const colorMeta = pkg ? getPackageColorMeta(pkg.color) : null;
                       if (pkg) shiftAllocated += disc.weeklyHours;
+
+                      const isTeacherMatch =
+                        Boolean(teacherHighlightQuery) &&
+                        Boolean(pkg?.teacherName) &&
+                        normalizeText(pkg!.teacherName).includes(teacherHighlightQuery);
+                      const isDimmed = Boolean(teacherHighlightQuery) && !isTeacherMatch;
+
+                      if (readOnly) {
+                        return (
+                          <td key={cls.id} className="p-1.5 text-center">
+                            <div
+                              className={`w-full min-h-[42px] px-1.5 py-1 rounded-xl border text-[10px] font-black leading-tight transition-all flex flex-col items-center justify-center cursor-default select-none ${
+                                pkg && colorMeta
+                                  ? `${colorMeta.bg} ${colorMeta.border} ${colorMeta.text} shadow-2xs`
+                                  : 'bg-slate-50/70 border-dashed border-slate-200 text-slate-300'
+                              } ${isTeacherMatch ? 'ring-2 ring-indigo-600 ring-offset-1 scale-[1.02]' : ''} ${
+                                isDimmed ? 'opacity-30' : ''
+                              }`}
+                              title={
+                                pkg
+                                  ? `${disc.name} • ${cls.label} (${shift})\n${pkg.name}: ${pkg.teacherName || 'Vaga Aberta'} (${disc.weeklyHours}h)`
+                                  : `${disc.name} • ${cls.label} (${shift}) — Vaga livre (${disc.weeklyHours}h)`
+                              }
+                            >
+                              {pkg ? (
+                                <>
+                                  <span className="truncate max-w-[82px] uppercase">
+                                    {shortTeacherLabel(pkg.teacherName)}
+                                  </span>
+                                  {pkg.isAdditional ? (
+                                    <span className="px-1 py-0 rounded bg-orange-600 text-white text-[7.5px] font-black uppercase tracking-tight">
+                                      + ADICIONAL
+                                    </span>
+                                  ) : (
+                                    <span className="text-[8px] font-bold opacity-75">
+                                      {pkg.name}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-[9px] font-bold">—</span>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
 
                       return (
                         <td key={cls.id} className="p-1.5 text-center">
@@ -2442,81 +2512,90 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       </button>
                     ))}
                   </div>
+                  {readOnly && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-black uppercase tracking-wider">
+                      <Lock size={12} /> Somente Leitura
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 font-medium mt-1">
-                  Quadro de aulas por turno, pacotes docentes, cargos SEDUC-MT, atas PAS automáticas e integração com o RH.
+                  {readOnly
+                    ? 'Consulta aos quadros de aulas por turno, pacotes docentes, visão por professor e quadro de cargos da unidade escolar.'
+                    : 'Quadro de aulas por turno, pacotes docentes, cargos SEDUC-MT, atas PAS automáticas e integração com o RH.'}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={handleImportExcel}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
-                title="Importar planilha Excel no formato Prévia Atribuição"
-              >
-                <Upload size={14} /> Importar .xlsx
-              </button>
+            {!readOnly && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleImportExcel}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                  title="Importar planilha Excel no formato Prévia Atribuição"
+                >
+                  <Upload size={14} /> Importar .xlsx
+                </button>
 
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
-              >
-                <Download size={14} /> Excel
-              </button>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
+                >
+                  <Download size={14} /> Excel
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setIsPreviewOpen(true)}
-                className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
-              >
-                <Eye size={14} /> Prévia A4
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPreviewOpen(true)}
+                  className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                >
+                  <Eye size={14} /> Prévia A4
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setPrintingArchivedAta(null);
-                  if (subTab === 'ata') {
-                    handlePrintAta();
-                  } else {
-                    if (printScope === 'ata') setPrintScope('tudo');
-                    setTimeout(() => window.print(), 120);
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintingArchivedAta(null);
+                    if (subTab === 'ata') {
+                      handlePrintAta();
+                    } else {
+                      if (printScope === 'ata') setPrintScope('tudo');
+                      setTimeout(() => window.print(), 120);
+                    }
+                  }}
+                  title={
+                    subTab === 'ata'
+                      ? 'Finaliza e arquiva automaticamente a ata na nuvem antes de abrir a impressão A4'
+                      : 'Imprimir quadro em folha A4'
                   }
-                }}
-                title={
-                  subTab === 'ata'
-                    ? 'Finaliza e arquiva automaticamente a ata na nuvem antes de abrir a impressão A4'
-                    : 'Imprimir quadro em folha A4'
-                }
-                className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
-              >
-                <Printer size={14} /> {subTab === 'ata' ? 'Finalizar e Imprimir Ata' : 'Imprimir A4'}
-              </button>
+                  className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
+                >
+                  <Printer size={14} /> {subTab === 'ata' ? 'Finalizar e Imprimir Ata' : 'Imprimir A4'}
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleSaveCloud(false)}
-                disabled={isSaving}
-                className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50 ${
-                  hasUnsavedChanges
-                    ? 'bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white'
-                    : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
-                }`}
-              >
-                {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                {isSaving ? 'Salvando...' : hasUnsavedChanges ? 'Salvar na Nuvem' : 'Salvo na Nuvem'}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => handleSaveCloud(false)}
+                  disabled={isSaving}
+                  className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50 ${
+                    hasUnsavedChanges
+                      ? 'bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white'
+                      : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
+                  }`}
+                >
+                  {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                  {isSaving ? 'Salvando...' : hasUnsavedChanges ? 'Salvar na Nuvem' : 'Salvo na Nuvem'}
+                </button>
+              </div>
+            )}
           </div>
 
           {saveMessage && (
@@ -2598,8 +2677,12 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               ['pacotes', `Pacotes & Residuais (${plan.packages.length})`, Layers],
               ['professores', `Visão por Professor (${schoolSummary.uniqueTeachersCount})`, Users],
               ['cargos', `Quadro de Cargos (${staffRolesSummary.totalQuota})`, Briefcase],
-              ['ata', `Ata de Atribuição (${ataEntryCount})`, FileText],
-              ['estrutura', 'Turmas & Disciplinas', Settings2]
+              ...(!readOnly
+                ? ([
+                    ['ata', `Ata de Atribuição (${ataEntryCount})`, FileText],
+                    ['estrutura', 'Turmas & Disciplinas', Settings2]
+                  ] as const)
+                : [])
             ] as const).map(([key, label, Icon]) => (
               <button
                 key={key}
@@ -2622,7 +2705,51 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         {/* ================================================================= */}
         {subTab === 'matriz' && (
           <div className="space-y-5">
-            {/* Barra de Ferramentas "Modo Pincel de Pacote" */}
+            {readOnly ? (
+              <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Eye size={16} className="text-indigo-600 shrink-0" />
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-800">
+                    Filtros de Visualização
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 flex-1 sm:justify-end">
+                  <div className="relative flex-1 sm:flex-initial sm:w-64">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={matrixTeacherSearch}
+                      onChange={e => setMatrixTeacherSearch(e.target.value)}
+                      placeholder="Destacar professor no quadro..."
+                      className="w-full pl-9 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:bg-white focus:border-indigo-400"
+                    />
+                    {matrixTeacherSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setMatrixTeacherSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        title="Limpar busca"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={matrixDisciplineFilter}
+                    onChange={e => setMatrixDisciplineFilter(e.target.value)}
+                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
+                  >
+                    <option value="ALL">Todas as Disciplinas ({plan.disciplines.length})</option>
+                    {plan.disciplines.map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.weeklyHours}h/turma)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            ) : (
+            /* Barra de Ferramentas "Modo Pincel de Pacote" */
             <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-sm space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -2773,8 +2900,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       </button>
                     );
                   })}
+                </div>
               </div>
-            </div>
+            )}
 
             {renderInteractiveMatrix('MATUTINO', matutinoClasses)}
             {renderInteractiveMatrix('VESPERTINO', vespertinoClasses)}
@@ -2803,7 +2931,9 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                 </select>
               </div>
               <p className="text-xs text-slate-500 font-medium">
-                Vincule docentes do RH (ou digite livremente) e use os botões rápidos para distribuir as turmas.
+                {readOnly
+                  ? 'Visualização dos pacotes de aulas por disciplina, docentes atribuídos, turmas e aulas residuais.'
+                  : 'Vincule docentes do RH (ou digite livremente) e use os botões rápidos para distribuir as turmas.'}
               </p>
             </div>
 
@@ -2838,23 +2968,25 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleAddPackage(ds.discipline.id, true)}
-                        className="px-3 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
-                        title="Criar pacote de Aulas Adicionais para um professor nesta disciplina"
-                      >
-                        <Plus size={13} /> Aulas Adicionais
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAddPackage(ds.discipline.id, false)}
-                        className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
-                      >
-                        <Plus size={13} /> Novo Pacote
-                      </button>
-                    </div>
+                    {!readOnly && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleAddPackage(ds.discipline.id, true)}
+                          className="px-3 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
+                          title="Criar pacote de Aulas Adicionais para um professor nesta disciplina"
+                        >
+                          <Plus size={13} /> Aulas Adicionais
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddPackage(ds.discipline.id, false)}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs transition-all"
+                        >
+                          <Plus size={13} /> Novo Pacote
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Lista de Pacotes da Disciplina */}
@@ -2875,6 +3007,98 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               : 'hover:bg-slate-50/40'
                           }`}
                         >
+                          {readOnly ? (
+                            <>
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                                  <span
+                                    className="w-6 h-6 rounded-xl border-2 border-white shadow-sm shrink-0"
+                                    style={{ backgroundColor: cm.swatch }}
+                                  />
+                                  <span className="text-xs font-black text-slate-900 uppercase">
+                                    {pkg.name}
+                                  </span>
+                                  {pkg.isAdditional && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-orange-600 text-white text-[9px] font-black uppercase">
+                                      Adicional
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`px-2.5 py-1 rounded-xl text-xs font-black uppercase border ${
+                                      pkg.teacherName.trim()
+                                        ? 'bg-white border-slate-200 text-slate-900'
+                                        : 'bg-rose-50 border-rose-200 text-rose-700'
+                                    }`}
+                                  >
+                                    {pkg.teacherName.trim() || 'Vaga Aberta'}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-lg border text-[9px] font-black uppercase ${
+                                      BOND_LABELS[pkg.bondType]?.color || 'bg-slate-50 text-slate-600 border-slate-200'
+                                    }`}
+                                  >
+                                    {BOND_LABELS[pkg.bondType]?.label || pkg.bondType}
+                                  </span>
+                                  {pkg.exercisedFunction && (
+                                    <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black uppercase">
+                                      {(pkg.originRole || 'PROFESSOR')} → {pkg.exercisedFunction}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  {(() => {
+                                    if (!pkg.teacherName.trim()) return null;
+                                    const tCons = teacherConsolidation.find(
+                                      t => t.key === normalizeText(pkg.teacherName)
+                                    );
+                                    if (!tCons || tCons.disciplines.size <= 1) return null;
+                                    const others = Array.from(tCons.disciplines).filter(
+                                      dName => dName !== ds.discipline.name
+                                    );
+                                    return (
+                                      <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[9px] font-black uppercase">
+                                        Multidisciplinar • Também em: {others.join(', ')} (Total {tCons.allocatedHoursTotal}/{tCons.targetHoursTotal}h)
+                                      </span>
+                                    );
+                                  })()}
+                                  <span
+                                    className={`px-2.5 py-1 rounded-xl text-[10px] font-black whitespace-nowrap border ${
+                                      isOver
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                        : isExact
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}
+                                  >
+                                    {alloc}/{pkg.targetHours}h
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 bg-slate-50/80 border border-slate-100 rounded-2xl px-3.5 py-2.5">
+                                <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 mr-1">
+                                  Turmas:
+                                </span>
+                                {(st?.classrooms || []).length > 0 ? (
+                                  st!.classrooms.map(cls => (
+                                    <span
+                                      key={cls.id}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-black ${cm.bg} ${cm.border} ${cm.text}`}
+                                    >
+                                      {cls.label}{' '}
+                                      <span className="text-[8px] opacity-70">{cls.shift.slice(0, 3)}</span>
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="text-[11px] font-medium text-slate-400 italic">
+                                    Nenhuma turma atribuída na matriz ainda
+                                  </span>
+                                )}
+                              </div>
+                            </>
+                          ) : (
+                          <>
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
                             {/* Cor + Nome do Pacote */}
                             <div className="lg:col-span-3 flex items-center gap-2.5">
@@ -3159,6 +3383,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               )}
                             </div>
                           </div>
+                          </>
+                          )}
                         </div>
                       );
                     })}
@@ -3346,20 +3572,22 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 <span className="font-black text-indigo-700">
                                   {st?.allocatedHours || 0}/{pkgItem.targetHours}h
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setMatrixDisciplineFilter(pkgItem.disciplineId);
-                                    setBrushPackageId(pkgItem.id);
-                                    setIsAdditionalBrushMode(!!pkgItem.isAdditional);
-                                    setIsEraserActive(false);
-                                    setSubTab('matriz');
-                                  }}
-                                  className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[9px] font-black uppercase"
-                                  title="Alocar turmas desta disciplina na Matriz"
-                                >
-                                  Alocar
-                                </button>
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMatrixDisciplineFilter(pkgItem.disciplineId);
+                                      setBrushPackageId(pkgItem.id);
+                                      setIsAdditionalBrushMode(!!pkgItem.isAdditional);
+                                      setIsEraserActive(false);
+                                      setSubTab('matriz');
+                                    }}
+                                    className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[9px] font-black uppercase"
+                                    title="Alocar turmas desta disciplina na Matriz"
+                                  >
+                                    Alocar
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );
@@ -3390,6 +3618,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                       </div>
 
                       {/* Atalhos diretos para Aulas Adicionais e Nova Disciplina */}
+                      {!readOnly && (
                       <div className="pt-2 border-t border-slate-100 space-y-2">
                         <div className="flex items-center gap-2">
                           <span className="text-[9px] font-black uppercase tracking-wider text-orange-700 shrink-0">
@@ -3443,6 +3672,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                           );
                         })()}
                       </div>
+                      )}
                     </div>
                   );
                 })}
@@ -3505,13 +3735,15 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         {subTab === 'cargos' && (
           <div className="space-y-5">
             {/* Datalist global com todos os servidores ativos do RH */}
-            <datalist id="rh-staff-roles-list">
-              {staffOptions.map(so => (
-                <option key={so.id} value={so.name}>
-                  {so.jobFunction ? `${so.jobFunction} • ${so.shift || 'INTEGRAL'}` : so.serverType}
-                </option>
-              ))}
-            </datalist>
+            {!readOnly && (
+              <datalist id="rh-staff-roles-list">
+                {staffOptions.map(so => (
+                  <option key={so.id} value={so.name}>
+                    {so.jobFunction ? `${so.jobFunction} • ${so.shift || 'INTEGRAL'}` : so.serverType}
+                  </option>
+                ))}
+              </datalist>
+            )}
 
             {/* KPIs do Quadro de Cargos */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -3587,44 +3819,46 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleAutoSuggestRolesFromRH}
-                    className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
-                    title="Preencher automaticamente vagas em aberto cruzando com os servidores ativos do RH"
-                  >
-                    <Sparkles size={13} /> Puxar Sugestões do RH
-                  </button>
+                {!readOnly && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAutoSuggestRolesFromRH}
+                      className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                      title="Preencher automaticamente vagas em aberto cruzando com os servidores ativos do RH"
+                    >
+                      <Sparkles size={13} /> Puxar Sugestões do RH
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPrintScope('cargos');
-                      setIsPreviewOpen(true);
-                    }}
-                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
-                  >
-                    <Printer size={13} /> Imprimir Cargos A4
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrintScope('cargos');
+                        setIsPreviewOpen(true);
+                      }}
+                      className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                    >
+                      <Printer size={13} /> Imprimir Cargos A4
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setIsAddRoleOpen(v => !v)}
-                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
-                  >
-                    <Plus size={13} /> Novo Cargo
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddRoleOpen(v => !v)}
+                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition-all"
+                    >
+                      <Plus size={13} /> Novo Cargo
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={handleRestoreDefaultStaffRoles}
-                    className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all"
-                    title="Restaurar os 18 cargos oficiais SEDUC-MT"
-                  >
-                    <RotateCcw size={12} /> Padrão SEDUC
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={handleRestoreDefaultStaffRoles}
+                      className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all"
+                      title="Restaurar os 18 cargos oficiais SEDUC-MT"
+                    >
+                      <RotateCcw size={12} /> Padrão SEDUC
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Chips de filtro por Setor */}
@@ -3661,7 +3895,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
               </div>
 
               {/* Formulário inline "+ Novo Cargo" */}
-              {isAddRoleOpen && (
+              {!readOnly && isAddRoleOpen && (
                 <form
                   onSubmit={handleAddStaffRole}
                   className="mt-3 p-4 bg-indigo-50/60 border border-indigo-200 rounded-2xl grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
@@ -3820,60 +4054,121 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                 </div>
 
                                 {/* Controle de Quantidade (- / input / +) + Excluir */}
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5">
+                                {readOnly ? (
+                                  <span className="px-2.5 py-1 bg-slate-100 border border-slate-200 rounded-xl text-[10px] font-black uppercase text-slate-700 shrink-0">
+                                    {role.quantity} vaga(s)
+                                  </span>
+                                ) : (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUpdateRoleQuantity(role.id, role.quantity - 1)}
+                                        className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-lg transition-colors"
+                                        title="Diminuir quantidade"
+                                      >
+                                        <Minus size={12} />
+                                      </button>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={30}
+                                        value={role.quantity}
+                                        onChange={e => handleUpdateRoleQuantity(role.id, Number(e.target.value))}
+                                        className="w-9 text-center bg-transparent text-xs font-black text-slate-900 outline-none"
+                                        title="Quantidade prevista de vagas"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUpdateRoleQuantity(role.id, role.quantity + 1)}
+                                        className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-white rounded-lg transition-colors"
+                                        title="Aumentar quantidade"
+                                      >
+                                        <Plus size={12} />
+                                      </button>
+                                    </div>
                                     <button
                                       type="button"
-                                      onClick={() => handleUpdateRoleQuantity(role.id, role.quantity - 1)}
-                                      className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-lg transition-colors"
-                                      title="Diminuir quantidade"
+                                      onClick={() => handleDeleteStaffRole(role)}
+                                      className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                      title="Remover cargo"
                                     >
-                                      <Minus size={12} />
-                                    </button>
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={30}
-                                      value={role.quantity}
-                                      onChange={e => handleUpdateRoleQuantity(role.id, Number(e.target.value))}
-                                      className="w-9 text-center bg-transparent text-xs font-black text-slate-900 outline-none"
-                                      title="Quantidade prevista de vagas"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUpdateRoleQuantity(role.id, role.quantity + 1)}
-                                      className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-white rounded-lg transition-colors"
-                                      title="Aumentar quantidade"
-                                    >
-                                      <Plus size={12} />
+                                      <Trash2 size={13} />
                                     </button>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteStaffRole(role)}
-                                    className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                    title="Remover cargo"
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                </div>
+                                )}
                               </div>
 
                               {/* Vagas / Slots do Cargo */}
                               {role.quantity === 0 ? (
                                 <div className="px-3 py-2 bg-white border border-dashed border-slate-200 rounded-xl text-[11px] text-slate-400 font-semibold flex items-center justify-between">
                                   <span>Sem vaga prevista (Quantidade = 0)</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUpdateRoleQuantity(role.id, 1)}
-                                    className="text-[10px] font-black uppercase text-indigo-600 hover:underline"
-                                  >
-                                    + Abrir 1 vaga
-                                  </button>
+                                  {!readOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateRoleQuantity(role.id, 1)}
+                                      className="text-[10px] font-black uppercase text-indigo-600 hover:underline"
+                                    >
+                                      + Abrir 1 vaga
+                                    </button>
+                                  )}
                                 </div>
                               ) : (
                                 <div className="space-y-2">
-                                  {(role.slots || []).map((slot, sIdx) => (
+                                  {(role.slots || []).map((slot, sIdx) => {
+                                    if (readOnly) {
+                                      const dual = resolveDualRoleInfo({
+                                        originRole: slot.originRole,
+                                        exercisedFunction: slot.exercisedFunction,
+                                        slotRoleName: role.roleName
+                                      });
+                                      const hasName = slot.staffName.trim().length > 0;
+                                      return (
+                                        <div
+                                          key={slot.id}
+                                          className="p-2.5 bg-slate-50/90 border border-slate-200/80 rounded-xl space-y-1.5"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2 min-w-0">
+                                              <span className="text-[9px] font-black uppercase text-slate-400 shrink-0">
+                                                Vaga {sIdx + 1}
+                                              </span>
+                                              <span
+                                                className={`text-xs font-black uppercase truncate ${
+                                                  hasName ? 'text-slate-900' : 'text-amber-700 italic font-bold'
+                                                }`}
+                                              >
+                                                {hasName ? slot.staffName : 'Vaga em aberto'}
+                                              </span>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                              {dual.badgeLabel && (
+                                                <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[8.5px] font-black uppercase">
+                                                  {dual.badgeLabel}
+                                                </span>
+                                              )}
+                                              <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[9px] font-black uppercase text-slate-600">
+                                                {slot.shift}
+                                              </span>
+                                              <span
+                                                className={`px-2 py-0.5 rounded-md border text-[9px] font-black uppercase ${
+                                                  BOND_LABELS[slot.bondType]?.color || 'bg-slate-50 text-slate-600 border-slate-200'
+                                                }`}
+                                              >
+                                                {BOND_LABELS[slot.bondType]?.label || slot.bondType}
+                                              </span>
+                                            </div>
+                                          </div>
+                                          {slot.notes?.trim() && (
+                                            <p className="text-[11px] font-medium text-slate-500 pl-1">
+                                              {slot.notes}
+                                            </p>
+                                          )}
+                                        </div>
+                                      );
+                                    }
+
+                                    return (
                                     <div
                                       key={slot.id}
                                       className="p-2.5 bg-slate-50/90 border border-slate-200/80 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
@@ -4031,7 +4326,8 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                                         </>
                                       )}
                                     </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               )}
                             </div>
@@ -4079,43 +4375,55 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                               <div className="text-[10px] font-semibold text-slate-400">{role.fullTitle}</div>
                             </td>
                             <td className="py-3 px-3">
-                              <select
-                                value={role.category}
-                                onChange={e =>
-                                  handleUpdateRoleMeta(role.id, { category: e.target.value as StaffRoleCategory })
-                                }
-                                className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase border outline-none ${catMeta.badgeClass}`}
-                              >
-                                {STAFF_ROLE_CATEGORIES.map(c => (
-                                  <option key={c.id} value={c.id}>{c.shortLabel}</option>
-                                ))}
-                              </select>
+                              {readOnly ? (
+                                <span className={`inline-block px-2 py-1 rounded-lg text-[10px] font-black uppercase border ${catMeta.badgeClass}`}>
+                                  {catMeta.shortLabel}
+                                </span>
+                              ) : (
+                                <select
+                                  value={role.category}
+                                  onChange={e =>
+                                    handleUpdateRoleMeta(role.id, { category: e.target.value as StaffRoleCategory })
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase border outline-none ${catMeta.badgeClass}`}
+                                >
+                                  {STAFF_ROLE_CATEGORIES.map(c => (
+                                    <option key={c.id} value={c.id}>{c.shortLabel}</option>
+                                  ))}
+                                </select>
+                              )}
                             </td>
                             <td className="py-3 px-3 text-center">
-                              <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleUpdateRoleQuantity(role.id, role.quantity - 1)}
-                                  className="p-1 text-slate-600 hover:bg-white rounded-lg"
-                                >
-                                  <Minus size={11} />
-                                </button>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={30}
-                                  value={role.quantity}
-                                  onChange={e => handleUpdateRoleQuantity(role.id, Number(e.target.value))}
-                                  className="w-9 text-center bg-transparent text-xs font-black text-slate-900 outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleUpdateRoleQuantity(role.id, role.quantity + 1)}
-                                  className="p-1 text-slate-600 hover:bg-white rounded-lg"
-                                >
-                                  <Plus size={11} />
-                                </button>
-                              </div>
+                              {readOnly ? (
+                                <span className="inline-block px-2.5 py-1 bg-slate-100 border border-slate-200 rounded-xl text-xs font-black text-slate-900">
+                                  {role.quantity}
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateRoleQuantity(role.id, role.quantity - 1)}
+                                    className="p-1 text-slate-600 hover:bg-white rounded-lg"
+                                  >
+                                    <Minus size={11} />
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={30}
+                                    value={role.quantity}
+                                    onChange={e => handleUpdateRoleQuantity(role.id, Number(e.target.value))}
+                                    className="w-9 text-center bg-transparent text-xs font-black text-slate-900 outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateRoleQuantity(role.id, role.quantity + 1)}
+                                    className="p-1 text-slate-600 hover:bg-white rounded-lg"
+                                  >
+                                    <Plus size={11} />
+                                  </button>
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-3 text-center">
                               <span
@@ -4133,6 +4441,21 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
                             <td className="py-3 pl-3 pr-5">
                               {role.quantity === 0 ? (
                                 <span className="text-[11px] text-slate-400 italic">Sem vaga prevista</span>
+                              ) : readOnly ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(role.slots || []).map((slot, idx) => (
+                                    <span
+                                      key={slot.id}
+                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                                        slot.staffName.trim()
+                                          ? 'bg-emerald-50/50 border-emerald-200 text-slate-900'
+                                          : 'bg-slate-50 border-dashed border-slate-300 text-slate-400 italic'
+                                      }`}
+                                    >
+                                      {slot.staffName.trim() || `Vaga ${idx + 1} (Aberta)`}
+                                    </span>
+                                  ))}
+                                </div>
                               ) : (
                                 <div className="flex flex-wrap gap-1.5">
                                   {(role.slots || []).map((slot, idx) => (
@@ -4189,7 +4512,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         {/* ================================================================= */}
         {/* SUB-ABA 5: ATA AUTOMÁTICA DE ATRIBUIÇÃO (MODELO PAS SEDUC-MT)     */}
         {/* ================================================================= */}
-        {subTab === 'ata' && (
+        {!readOnly && subTab === 'ata' && (
           <AssignmentAtaPanel
             plan={plan}
             activeYear={activeYear}
@@ -4210,7 +4533,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
         {/* ================================================================= */}
         {/* SUB-ABA 6: ESTRUTURA (TURMAS, DISCIPLINAS & RESET)                */}
         {/* ================================================================= */}
-        {subTab === 'estrutura' && (
+        {!readOnly && subTab === 'estrutura' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Gerenciar Turmas */}
             <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm p-6 space-y-4">
@@ -4370,7 +4693,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       {/* ================================================================= */}
       {/* MODAL DE PRÉ-VISUALIZAÇÃO A4                                      */}
       {/* ================================================================= */}
-      {isPreviewOpen && (
+      {!readOnly && isPreviewOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm overflow-y-auto p-4 sm:p-6 flex justify-center items-start print:hidden">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-5xl overflow-hidden my-4 animate-in zoom-in-95 duration-200">
             <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 sticky top-0 z-10">
@@ -4454,7 +4777,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       {/* ================================================================= */}
       {/* MODAL SELETOR RÁPIDO DE CÉLULA (SEM RECORTE + MULTIDISCIPLINAR)   */}
       {/* ================================================================= */}
-      {activeCellPicker && (() => {
+      {!readOnly && activeCellPicker && (() => {
         const pickerDisc = disciplineMap.get(activeCellPicker.disciplineId);
         const pickerCls = classroomMap.get(activeCellPicker.classroomId);
         if (!pickerDisc || !pickerCls) return null;
@@ -4762,6 +5085,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
       {/* ================================================================= */}
       {/* ÁREA EXCLUSIVA DE IMPRESSÃO A4                                    */}
       {/* ================================================================= */}
+      {!readOnly && (
       <div className="hidden print:block">
         {printingArchivedAta ? (
           <ArchivedAssignmentAtaDocument ata={printingArchivedAta} />
@@ -4778,6 +5102,7 @@ const SecretariatClassAssignment: React.FC<SecretariatClassAssignmentProps> = ({
           renderOfficialPrintDocument()
         )}
       </div>
+      )}
 
       <style>{`
         @media print {
