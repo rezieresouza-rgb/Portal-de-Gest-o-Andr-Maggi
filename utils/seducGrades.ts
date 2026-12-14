@@ -2,8 +2,8 @@
  * Utilitários oficiais de cálculo de médias SEDUC-MT / SIGEDUCA.
  *
  * Regra oficial de arredondamento da Média Anual (MA) para Média Final (MF):
- *  - Parte decimal <= 0,25 -> mantém o inteiro (ex.: 5,25 -> 5,0)
- *  - Parte decimal <= 0,60 -> arredonda para +0,5 (ex.: 5,38 -> 5,5 | 5,60 -> 5,5)
+ *  - Parte decimal <  0,30 -> mantém o inteiro (ex.: 5,25 -> 5,0 | 7,28 -> 7,0)
+ *  - Parte decimal <= 0,60 -> arredonda para +0,5 (ex.: 5,30 -> 5,5 | 5,60 -> 5,5)
  *  - Parte decimal >  0,60 -> arredonda para o próximo inteiro (ex.: 5,63 -> 6,0)
  */
 
@@ -15,7 +15,7 @@ export const calcSeducMF = (ma: number): number => {
   const roundedMa = roundHalfUp2(ma);
   const floor = Math.floor(roundedMa);
   const frac = Number((roundedMa - floor).toFixed(2));
-  if (frac <= 0.25) return floor;
+  if (frac < 0.30) return floor;
   if (frac <= 0.60) return floor + 0.5;
   return floor + 1.0;
 };

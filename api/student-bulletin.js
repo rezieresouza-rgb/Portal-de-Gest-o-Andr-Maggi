@@ -39,7 +39,7 @@ function calcSeducMF(ma) {
   const roundedMa = roundHalfUp2(ma);
   const floor = Math.floor(roundedMa);
   const frac = Number((roundedMa - floor).toFixed(2));
-  if (frac <= 0.25) return floor;
+  if (frac < 0.30) return floor;
   if (frac <= 0.60) return floor + 0.5;
   return floor + 1.0;
 }
