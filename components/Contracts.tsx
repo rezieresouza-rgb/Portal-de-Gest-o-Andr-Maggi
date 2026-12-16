@@ -123,7 +123,7 @@ const Contracts: React.FC = () => {
         .from('contracts')
         .select(`
           *,
-          supplier:suppliers (id, name, full_name, cnpj, email, phone),
+          supplier:suppliers (id, name, full_name, cnpj, email, phone, location),
           items:contract_items (*)
         `);
 
@@ -161,6 +161,9 @@ const Contracts: React.FC = () => {
         supplierName: c.supplier?.name || 'Desconhecido',
         supplierCnpj: c.supplier?.cnpj || '',
         supplierFullName: c.supplier?.full_name || '',
+        supplierEmail: c.supplier?.email || '',
+        supplierPhone: c.supplier?.phone || '',
+        supplierLocation: c.supplier?.location || '',
         startDate: c.start_date,
         endDate: c.end_date,
         status: c.status as ContractStatus,
@@ -2116,7 +2119,7 @@ const Contracts: React.FC = () => {
                   <h3 className="text-lg font-black uppercase tracking-tight">Contrato Cumprido na Íntegra</h3>
                 </div>
                 <p className="text-xs font-medium text-emerald-100 mt-0.5">
-                  Todas as metas deste contrato foram atendidas. A Declaração Oficial de Quitação de Débitos já pode ser emitida.
+                  Todas as metas deste contrato foram atendidas. Gere a Declaração de Quitação de Débitos para assinatura e carimbo da empresa fornecedora.
                 </p>
               </div>
             </div>
@@ -2125,7 +2128,7 @@ const Contracts: React.FC = () => {
               className="w-full md:w-auto px-6 py-3.5 bg-white text-emerald-900 rounded-2xl font-black uppercase text-xs tracking-wider shadow-lg hover:bg-emerald-50 transition-all flex items-center justify-center gap-2.5 active:scale-95"
             >
               <FileCheck size={18} className="text-emerald-700" />
-              Emitir Declaração de Quitação
+              Gerar Declaração de Quitação
             </button>
           </div>
         )}
