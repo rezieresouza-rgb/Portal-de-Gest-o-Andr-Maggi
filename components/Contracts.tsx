@@ -53,7 +53,7 @@ import { extractContractInfo } from '../geminiService';
 interface ExecutionEvent {
   id: string;
   contractId: string;
-  type: 'DELIVERY' | 'ADITIVO' | 'AMENDMENT';
+  type: 'DELIVERY' | 'ADITIVO' | 'AMENDMENT' | 'QUITACAO';
   date: string;
   description: string;
   value?: number;
@@ -886,6 +886,7 @@ const Contracts: React.FC = () => {
   };
 
   useEffect(() => {
+    setIsSettlementModalOpen(false);
     if (selectedContractId) {
       fetchPaymentGuides(selectedContractId);
       fetchStatements(selectedContractId);
@@ -2075,7 +2076,7 @@ const Contracts: React.FC = () => {
         <div className="space-y-6 animate-in fade-in duration-300">
         <div className="flex justify-between items-center">
           <button
-            onClick={() => { setSelectedContractId(null); setItemFilter(''); setSelectedItems(new Set()); }}
+            onClick={() => { setSelectedContractId(null); setIsSettlementModalOpen(false); setItemFilter(''); setSelectedItems(new Set()); }}
             className="flex items-center gap-2 text-emerald-700 font-black uppercase text-xs tracking-widest hover:text-emerald-800 transition-colors group"
           >
             <ArrowLeft size={18} className="group-hover:-translate-x-1 transition-transform" /> Voltar para lista
@@ -2667,10 +2668,12 @@ const Contracts: React.FC = () => {
                 {selectedEvents.length > 0 ? selectedEvents.map(evt => (
                   <div key={evt.id} className="relative pl-12">
                     <div className={`absolute left-0 top-1 w-10 h-10 rounded-xl flex items-center justify-center border-4 border-white shadow-sm z-10 ${evt.type === 'DELIVERY' ? 'bg-emerald-500 text-white' :
-                      evt.type === 'ADITIVO' ? 'bg-blue-500 text-white' : 'bg-gray-900 text-white'
+                      evt.type === 'ADITIVO' ? 'bg-blue-500 text-white' :
+                      evt.type === 'QUITACAO' ? 'bg-teal-600 text-white' : 'bg-gray-900 text-white'
                       }`}>
                       {evt.type === 'DELIVERY' ? <Truck size={14} /> :
-                        evt.type === 'ADITIVO' ? <FilePlus size={14} /> : <Zap size={14} />}
+                        evt.type === 'ADITIVO' ? <FilePlus size={14} /> :
+                        evt.type === 'QUITACAO' ? <Award size={14} /> : <Zap size={14} />}
                     </div>
                     <div>
                       <div className="flex justify-between items-start">
@@ -4304,6 +4307,18 @@ const Contracts: React.FC = () => {
         </form>
       </div>
     </div>
+  )}
+
+  {isSettlementModalOpen && selectedContract && stats && (
+    <SettlementDeclarationModal
+      isOpen={isSettlementModalOpen}
+      onClose={() => setIsSettlementModalOpen(false)}
+      contract={selectedContract}
+      stats={stats}
+      paymentGuides={paymentGuides}
+      consumptionStatements={consumptionStatements}
+      onDeclarationEmitted={() => fetchData()}
+    />
   )}
 
 </div>

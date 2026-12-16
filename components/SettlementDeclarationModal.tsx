@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   X,
   Printer,
@@ -50,7 +50,7 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
   const [supplierRepName, setSupplierRepName] = useState('');
   const [supplierRepCpf, setSupplierRepCpf] = useState('');
   const [supplierRepRole, setSupplierRepRole] = useState('Representante Legal / Procurador');
-  const [schoolDirector, setSchoolDirector] = useState('Direção Escolar / Presidente do CDCE');
+  const [schoolDirector, setSchoolDirector] = useState('REZIERE DE SOUZA');
   const [schoolManager, setSchoolManager] = useState('Gestor(a) da Alimentação Escolar');
   const [issueCityDate, setIssueCityDate] = useState(`Colíder - MT, ${todayLong}`);
   const [customObservations, setCustomObservations] = useState(
@@ -58,6 +58,7 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
   );
   const [autoCompleteContract, setAutoCompleteContract] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const hasRecordedRef = useRef(false);
 
   if (!isOpen) return null;
 
@@ -68,20 +69,79 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
     return new Date(dateStr).toLocaleDateString('pt-BR');
   };
 
+  const printDeclarationInIsolatedWindow = () => {
+    const element = document.getElementById('settlement-declaration-printable');
+    if (!element) {
+      window.print();
+      return;
+    }
+
+    const printWindow = window.open('', '_blank', 'width=900,height=1000');
+    if (!printWindow) {
+      window.print();
+      return;
+    }
+
+    const styles = Array.from(document.styleSheets)
+      .map(sheet => {
+        try {
+          return Array.from(sheet.cssRules).map(rule => rule.cssText).join('');
+        } catch {
+          return '';
+        }
+      })
+      .join('\n');
+
+    printWindow.document.write(`
+      <!DOCTYPE html>
+      <html lang="pt-BR">
+        <head>
+          <meta charset="UTF-8" />
+          <base href="${window.location.origin}/" />
+          <title>Declaração de Quitação - Contrato ${contract.number}</title>
+          <style>${styles}</style>
+          <style>
+            @page { size: A4 portrait; margin: 10mm; }
+            html, body {
+              margin: 0 !important;
+              padding: 0 !important;
+              background: #ffffff !important;
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+            }
+            #settlement-declaration-printable {
+              margin: 0 auto !important;
+              padding: 10mm !important;
+              box-shadow: none !important;
+              border: none !important;
+              width: 100% !important;
+              max-width: 210mm !important;
+              min-height: auto !important;
+            }
+            .no-print { display: none !important; }
+          </style>
+        </head>
+        <body onload="setTimeout(() => { window.print(); window.close(); }, 500)">
+          <div id="settlement-declaration-printable" class="${element.className}">
+            ${element.innerHTML}
+          </div>
+        </body>
+      </html>
+    `);
+    printWindow.document.close();
+  };
+
   const handleDownloadPdf = async () => {
     setIsProcessing(true);
     try {
-      // 1. Gravar evento de quitação se ainda não gravado
-      await recordSettlementEvent();
-
-      // 2. Gerar PDF via html2pdf
+      // 1. Gerar PDF via html2pdf com o DOM estável antes de recarregar o contrato no pai
       const element = document.getElementById('settlement-declaration-printable');
       if (element && (window as any).html2pdf) {
         await (window as any).html2pdf().set({
           margin: [8, 8, 8, 8],
           filename: `Declaracao_Quitacao_Contrato_${contract.number.replace(/[\/\\:]/g, '-')}.pdf`,
           image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true },
+          html2canvas: { scale: 2, useCORS: true, logging: false },
           jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
           pagebreak: { 
             mode: ['avoid-all', 'css', 'legacy'], 
@@ -89,8 +149,11 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
           }
         }).from(element).save();
       } else {
-        window.print();
+        printDeclarationInIsolatedWindow();
       }
+
+      // 2. Gravar evento de quitação e atualizar status do contrato
+      await recordSettlementEvent();
     } catch (e: any) {
       console.error('Erro ao gerar PDF da quitação:', e);
       alert('Erro ao gerar PDF: ' + e.message);
@@ -100,11 +163,18 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
   };
 
   const handlePrint = async () => {
-    await recordSettlementEvent();
-    window.print();
+    setIsProcessing(true);
+    try {
+      printDeclarationInIsolatedWindow();
+      await recordSettlementEvent();
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const recordSettlementEvent = async () => {
+    if (hasRecordedRef.current) return;
+    hasRecordedRef.current = true;
     try {
       if (autoCompleteContract && contract.status !== ContractStatus.COMPLETED) {
         await supabase
@@ -113,19 +183,21 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
           .eq('id', contract.id);
       }
 
+      const localDateStr = new Date().toLocaleDateString('sv-SE');
       await supabase.from('contract_events').insert({
         contract_id: contract.id,
         type: 'QUITACAO',
         description: `Emissão da Declaração Oficial de Quitação de Débitos do Contrato ${contract.number} (${contract.supplierName})`,
         value: stats.totalSpent,
-        responsible: 'Gestor da Merenda / CDCE',
-        date: new Date().toISOString().split('T')[0]
+        responsible: schoolDirector || 'Gestor da Merenda / CDCE',
+        date: `${localDateStr}T12:00:00.000Z`
       });
 
       if (onDeclarationEmitted) {
         onDeclarationEmitted();
       }
     } catch (error) {
+      hasRecordedRef.current = false;
       console.warn('Erro ao registrar histórico de quitação:', error);
     }
   };
@@ -331,7 +403,7 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
               {/* DOCUMENTO OFICIAL A4 */}
               <div
                 id="settlement-declaration-printable"
-                className="bg-white p-12 md:p-14 shadow-xl border border-gray-200 mx-auto max-w-[210mm] min-h-[297mm] text-gray-900 font-sans flex flex-col justify-between"
+                className="bg-white p-8 md:p-10 shadow-xl border border-gray-200 mx-auto max-w-[210mm] min-h-[274mm] text-gray-900 font-sans flex flex-col justify-between"
                 style={{ fontFamily: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}
               >
                 {/* Cabeçalho Institucional Oficial */}
@@ -353,7 +425,7 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
                           CDCE DA ESC. EST. DE ENS. FUN. ANDRÉ A. MAGGI • CNPJ: 11.906.357/0001-50
                         </p>
                         <p className="text-[8px] font-medium text-gray-500 uppercase mt-0.5">
-                          Avenida Borba Gato, nº 80, Colíder-MT • CEP 78500-000 • escola.153830@edu.mt.gov.br
+                          Avenida Borba Gato, nº 80, Colíder-MT • CEP 78500-000 • escola.158330@edu.mt.gov.br
                         </p>
                       </div>
                     </div>
@@ -433,7 +505,7 @@ const SettlementDeclarationModal: React.FC<SettlementDeclarationModalProps> = ({
                   {/* Quadro Demonstrativo Resumo */}
                   <div className="my-6 border border-gray-200 rounded-xl overflow-hidden text-[9px]">
                     <div className="bg-gray-100 px-4 py-2 font-black uppercase text-gray-700 border-b border-gray-200 flex justify-between items-center">
-                      <span>Demostrativo Consolidado de Execução e Liquidação</span>
+                      <span>Demonstrativo Consolidado de Execução e Liquidação</span>
                       <span className="text-emerald-700 font-bold">100% Liquidado</span>
                     </div>
                     <table className="w-full text-left border-collapse">
