@@ -61,6 +61,7 @@ import { useToast } from '../components/Toast';
 import { User } from '../types';
 import BudgetModule from './BudgetModule';
 import PAFPlanManager, { PAF_OFFICIAL_CLASSES_2026, PAFMaterialClass } from '../components/PAFPlanManager';
+import AccountsPayableManager, { PayableItem, PayableBatch, computeCommittedSummary } from '../components/AccountsPayableManager';
 
 // TETO HOMOLOGADO OFICIAL PAF / RECURSO ÚNICO 2026 (SEDUC/MT)
 export const RU_OFFICIAL_BUDGET_2026 = {
@@ -212,7 +213,7 @@ const DEFAULT_FUNDS = [
   { name: 'pdde_qualidade', full_name: 'PDDE Qualidade (FEDERAL)', budget_year: new Date().getFullYear().toString() },
 ];
 
-type SubModuleType = 'dashboard' | 'ru' | 'paf_plan' | 'merenda' | 'pdde_basico' | 'pdde_qualidade' | 'reports' | 'budget' | 'transaction_reports' | 'ecf';
+type SubModuleType = 'dashboard' | 'ru' | 'paf_plan' | 'merenda' | 'pdde_basico' | 'pdde_qualidade' | 'reports' | 'budget' | 'payables' | 'transaction_reports' | 'ecf';
 
 interface ECFReportData {
   referenceYear: string;
@@ -282,6 +283,11 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
   const [tempFile, setTempFile] = useState<File | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [activeContracts, setActiveContracts] = useState<any[]>([]);
+
+  // [NOVO] Estados para Contas a Pagar & Compras Fiado
+  const [payableItems, setPayableItems] = useState<PayableItem[]>([]);
+  const [payableBatches, setPayableBatches] = useState<PayableBatch[]>([]);
+  const [payablesTablesMissing, setPayablesTablesMissing] = useState(false);
 
   // [NOVO] Estados para Simulador & Classificador Custeio vs Capital
   const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
@@ -630,9 +636,35 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
     }
   };
 
+  const fetchPayablesData = async () => {
+    try {
+      const [itemsRes, batchesRes] = await Promise.all([
+        supabase.from('payable_items').select('*').order('purchase_date', { ascending: true }),
+        supabase.from('payable_batches').select('*').order('due_date', { ascending: true })
+      ]);
+      const err = itemsRes.error || batchesRes.error;
+      if (err) {
+        const msg = String(err.message || '');
+        if (err.code === '42P01' || err.code === 'PGRST205' || msg.includes('does not exist') || msg.includes('Could not find the table')) {
+          setPayablesTablesMissing(true);
+          setPayableItems([]);
+          setPayableBatches([]);
+          return;
+        }
+        throw err;
+      }
+      setPayablesTablesMissing(false);
+      setPayableItems((itemsRes.data || []) as PayableItem[]);
+      setPayableBatches((batchesRes.data || []) as PayableBatch[]);
+    } catch (err) {
+      console.error('Erro ao carregar Contas a Pagar / Fiado:', err);
+    }
+  };
+
   useEffect(() => {
     fetchFinancialData();
     fetchContracts();
+    fetchPayablesData();
   }, []);
 
 
@@ -990,6 +1022,53 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
     return null;
   }, [funds, activeTab]);
 
+  const committedSummary = useMemo(
+    () => computeCommittedSummary(payableItems, payableBatches),
+    [payableItems, payableBatches]
+  );
+
+  const payableFundBalances = useMemo(() => {
+    const ruStats = getFundStats(funds['ru']);
+    const merendaStats = getFundStats(funds['merenda']);
+    const pddeBasicoStats = getFundStats(funds['pdde_basico']);
+    const pddeQualidadeStats = getFundStats(funds['pdde_qualidade']);
+
+    const spentByCategory: Record<string, number> = {};
+    const ruExpenses = (funds['ru']?.transactions || []).filter(t => t.type === 'EXPENSE');
+    PAF_OFFICIAL_CLASSES_2026.forEach(pafClass => {
+      spentByCategory[pafClass.name] = ruExpenses
+        .filter(t => t.category === pafClass.name || pafClass.keywords.some(kw => (t.description || '').toLowerCase().includes(kw)))
+        .reduce((sum, t) => sum + (Number(t.value) || 0), 0);
+    });
+
+    return {
+      ru: { balance: ruStats?.balance || 0, dbId: funds['ru']?.dbId, spentByCategory },
+      merenda: {
+        federalBalance: merendaStats?.federalBalance || 0,
+        estadualBalance: merendaStats?.stateBalance || 0,
+        dbId: funds['merenda']?.dbId
+      },
+      pdde_basico: { balance: pddeBasicoStats?.balance || 0, dbId: funds['pdde_basico']?.dbId },
+      pdde_qualidade: { balance: pddeQualidadeStats?.balance || 0, dbId: funds['pdde_qualidade']?.dbId }
+    };
+  }, [funds]);
+
+  const payableSupplierSuggestions = useMemo(() => {
+    const list: string[] = [];
+    activeContracts.forEach(c => {
+      if (c.suppliers?.name) {
+        list.push(`${c.suppliers.name} - Contrato ${c.number}`);
+        list.push(c.suppliers.name);
+      }
+    });
+    (Object.values(funds) as FundData[]).forEach(f => {
+      (f.transactions || []).forEach(t => {
+        if (t.type === 'EXPENSE' && t.description) list.push(t.description);
+      });
+    });
+    return list;
+  }, [activeContracts, funds]);
+
   const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTx.description || !newTx.value) {
@@ -1213,6 +1292,29 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
               <Calculator size={18} /> Orçamento / Planejamento
             </button>
 
+            <button
+              onClick={() => { setActiveTab('payables'); setIsSidebarOpen(false); }}
+              className={`w-full flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'payables'
+                ? 'bg-amber-500 text-slate-950 shadow-[0_0_20px_rgba(245,158,11,0.3)] border border-amber-300/40'
+                : 'text-white/60 hover:bg-white/10 hover:text-white'}`}
+            >
+              <span className="flex items-center gap-3 min-w-0 truncate">
+                <ReceiptText size={18} className="shrink-0" />
+                <span className="truncate">Contas a Pagar / Fiado</span>
+              </span>
+              {(committedSummary.fiadoCount + committedSummary.awaitingCount) > 0 && (
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                  committedSummary.overdueCount > 0
+                    ? 'bg-rose-500 text-white animate-pulse'
+                    : activeTab === 'payables'
+                    ? 'bg-slate-950/20 text-slate-950'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}>
+                  {committedSummary.fiadoCount + committedSummary.awaitingCount}
+                </span>
+              )}
+            </button>
+
             <div className="py-4">
               <p className="text-[10px] font-black text-white/40 uppercase tracking-widest px-4 mb-3">Fontes de Recurso</p>
               <div className="space-y-1">
@@ -1312,7 +1414,7 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                   <Loader2 className="animate-spin text-blue-500" size={48} />
                   <p className="text-xs font-black uppercase tracking-[0.3em]">Carregando Informações...</p>
                 </div>
-              ) : Object.keys(funds).length === 0 && activeTab !== 'budget' ? (
+              ) : Object.keys(funds).length === 0 && activeTab !== 'budget' && activeTab !== 'payables' ? (
                 <div className="flex flex-col items-center justify-center py-20 text-center animate-in zoom-in-95 duration-500">
                   <div className="w-32 h-32 bg-amber-500/10 text-amber-500 rounded-[2.5rem] flex items-center justify-center mb-8 border border-amber-500/20 shadow-2xl">
                     <Database size={64} strokeWidth={1.5} />
@@ -1336,7 +1438,22 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
 
                   {activeTab === 'budget' && <BudgetModule user={user} />}
 
-                  {activeTab !== 'dashboard' && activeTab !== 'reports' && activeTab !== 'budget' && funds[activeTab] && (
+                  {activeTab === 'payables' && (
+                    <AccountsPayableManager
+                      user={user}
+                      items={payableItems}
+                      batches={payableBatches}
+                      tablesMissing={payablesTablesMissing}
+                      fundBalances={payableFundBalances}
+                      supplierSuggestions={payableSupplierSuggestions}
+                      onRefreshAll={async () => {
+                        await Promise.all([fetchFinancialData(), fetchPayablesData()]);
+                      }}
+                      onNavigateToFund={(fundKey) => setActiveTab(fundKey)}
+                    />
+                  )}
+
+                  {activeTab !== 'dashboard' && activeTab !== 'reports' && activeTab !== 'budget' && activeTab !== 'payables' && funds[activeTab] && (
                     <div className="space-y-6 animate-in fade-in duration-500">
 
                       {isModalOpen && (
@@ -1794,6 +1911,11 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                                 <p className={`text-4xl font-black ${stats?.balance! < 0 ? 'text-red-500' : 'text-white'} tracking-tighter`}>
                                   R$ {stats?.balance?.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) || '0,00'}
                                 </p>
+                                {committedSummary.byFund.pdde_qualidade > 0 && (
+                                  <button type="button" onClick={() => setActiveTab('payables')} className="mt-2 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[9px] font-black uppercase text-amber-300 hover:bg-amber-500/25 transition-all text-left">
+                                    Fiado/A Pagar: R$ {committedSummary.byFund.pdde_qualidade.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} • Livre: R$ {((stats?.balance || 0) - committedSummary.byFund.pdde_qualidade).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                  </button>
+                                )}
                               </div>
 
                               {/* CUSTEIO CARD (PDDE Qualidade) */}
@@ -1905,10 +2027,20 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                             <div className="bg-emerald-900/20 p-6 rounded-[2rem] border border-emerald-500/20 backdrop-blur-md flex-1 text-center flex flex-col justify-center min-w-[150px]">
                               <p className="text-[10px] font-black text-emerald-300 uppercase tracking-widest mb-1 flex items-center justify-center gap-2"><Building size={12} /> Saldo Federal</p>
                               <p className={`text-2xl font-black ${stats?.federalBalance! < 0 ? 'text-red-400' : 'text-emerald-400'}`}>R$ {stats?.federalBalance?.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) || '0,00'}</p>
+                              {committedSummary.byFund.merenda_federal > 0 && (
+                                <button type="button" onClick={() => setActiveTab('payables')} className="mt-2 px-2 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[9px] font-black uppercase text-amber-300 hover:bg-amber-500/25 transition-all">
+                                  Fiado: R$ {committedSummary.byFund.merenda_federal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} • Livre: R$ {((stats?.federalBalance || 0) - committedSummary.byFund.merenda_federal).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                </button>
+                              )}
                             </div>
                             <div className="bg-blue-900/20 p-6 rounded-[2rem] border border-blue-500/20 backdrop-blur-md flex-1 text-center flex flex-col justify-center min-w-[150px]">
                               <p className="text-[10px] font-black text-blue-300 uppercase tracking-widest mb-1 flex items-center justify-center gap-2"><Flag size={12} /> Saldo Estadual</p>
                               <p className={`text-2xl font-black ${stats?.stateBalance! < 0 ? 'text-red-400' : 'text-blue-400'}`}>R$ {stats?.stateBalance?.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) || '0,00'}</p>
+                              {committedSummary.byFund.merenda_estadual > 0 && (
+                                <button type="button" onClick={() => setActiveTab('payables')} className="mt-2 px-2 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[9px] font-black uppercase text-amber-300 hover:bg-amber-500/25 transition-all">
+                                  Fiado: R$ {committedSummary.byFund.merenda_estadual.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} • Livre: R$ {((stats?.stateBalance || 0) - committedSummary.byFund.merenda_estadual).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                </button>
+                              )}
                             </div>
                             <div className="bg-white/5 p-6 rounded-[2rem] border border-white/10 backdrop-blur-md flex-1 text-center flex flex-col justify-center min-w-[150px]">
                               <p className="text-[10px] font-black text-white/40 uppercase tracking-widest mb-1">Saldo Total</p>
@@ -1932,6 +2064,11 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                                 <p className="text-[9px] text-white/40 font-bold uppercase mt-1">
                                   Entradas: R$ {(stats?.totalEntries || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                                 </p>
+                                {committedSummary.byFund.ru > 0 && (
+                                  <button type="button" onClick={() => setActiveTab('payables')} className="mt-2 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[9px] font-black uppercase text-amber-300 hover:bg-amber-500/25 transition-all text-left">
+                                    Fiado/A Pagar: R$ {committedSummary.byFund.ru.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} • Livre: R$ {((stats?.balance || 0) - committedSummary.byFund.ru).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                  </button>
+                                )}
                               </div>
 
                               {/* CUSTEIO CARD (PAF 2026 - R$ 466.909,01) */}
@@ -2131,6 +2268,11 @@ p3 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-white/5 te
                                 <span className="text-emerald-400">Entradas: R$ {(stats?.totalEntries || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                                 <span className="text-red-400">Saídas: R$ {(stats?.totalExpenses || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                               </div>
+                              {committedSummary.byFund.pdde_basico > 0 && (
+                                <button type="button" onClick={() => setActiveTab('payables')} className="mt-2 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[9px] font-black uppercase text-amber-300 hover:bg-amber-500/25 transition-all text-left">
+                                  Fiado/A Pagar: R$ {committedSummary.byFund.pdde_basico.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} • Livre: R$ {((stats?.balance || 0) - committedSummary.byFund.pdde_basico).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                </button>
+                              )}
                             </div>
                             
                             {/* CUSTEIO CARD (SALDO REAL: ENTRADAS LANÇADAS - SAÍDAS) */}

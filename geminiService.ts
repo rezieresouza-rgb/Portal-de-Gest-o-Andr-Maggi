@@ -570,6 +570,51 @@ export const extractInvoiceInfo = async (base64Data: string, mimeType: string) =
 };
 
 /**
+ * Extrai dados estruturados de um Cupom, Notinha de Balcão, Orçamento ou NF-e (Foto ou PDF)
+ * para lançamento no módulo Contas a Pagar / Compras Fiado.
+ */
+export const extractFiadoReceiptInfo = async (base64Data: string, mimeType: string) => {
+  const ai = getAIClient();
+  if (!ai) return {};
+  try {
+    const response = await generateContentWithFallback(ai, {
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              data: base64Data,
+              mimeType
+            }
+          },
+          {
+            text: "Analise esta foto ou PDF de cupom fiscal, notinha de balcão, orçamento, boleto ou Nota Fiscal (NF-e). Extraia os dados financeiros em português e retorne apenas JSON válido conforme o esquema. Se um campo não aparecer no documento, deixe string vazia (ou 0 para totalValue)."
+          }
+        ]
+      },
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            supplierName: { type: Type.STRING, description: "Nome ou razão social do estabelecimento/fornecedor em MAIÚSCULAS" },
+            date: { type: Type.STRING, description: "Data da compra ou emissão no formato YYYY-MM-DD" },
+            dueDate: { type: Type.STRING, description: "Data de vencimento no formato YYYY-MM-DD, se constar" },
+            receiptCode: { type: Type.STRING, description: "Número do cupom, pedido, orçamento ou NF-e" },
+            totalValue: { type: Type.NUMBER, description: "Valor total em reais (número decimal, ex: 145.90)" },
+            description: { type: Type.STRING, description: "Resumo objetivo dos itens ou serviços adquiridos" }
+          }
+        }
+      }
+    });
+    const raw = (response.text || '{}').replace(/```json|```/gi, '').trim();
+    return JSON.parse(raw || '{}');
+  } catch (e) {
+    console.error("Error extracting fiado receipt", e);
+    return {};
+  }
+};
+
+/**
  * Extrai dados de resultados de avaliações (CAED/Estruturado) de um documento
  */
 export const extractAssessmentResults = async (base64Data: string, mimeType: string) => {
