@@ -996,6 +996,10 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
       addToast("Preencha os campos obrigatórios.", "warning");
       return;
     }
+    if (activeTab === 'merenda' && !newTx.fundingSource) {
+      addToast("Selecione a origem do recurso (Federal ou Estadual).", "warning");
+      return;
+    }
     const rawValue = parseFloat(newTx.value);
     const taxValue = (newTx.type === 'EXPENSE' && newTx.isFamilyAgriculture && newTx.isIndividualProducer) ? rawValue * 0.015 : 0;
     const netValue = rawValue - taxValue;
@@ -1100,7 +1104,7 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
       setIsModalOpen(false);
       setTempFile(null);
       setEditingTx(null);
-      setNewTx({ description: '', invoiceNumber: '', receiptNumber: '', invoiceDate: '', value: '', type: 'EXPENSE', group: 'CUSTEIO', category: '', integratedAction: '', fundingSource: activeTab === 'merenda' ? 'FEDERAL' : '', isFamilyAgriculture: false, isIndividualProducer: false, date: getLocalDateString(), time: getLocalTimeString() });
+      setNewTx({ description: '', invoiceNumber: '', receiptNumber: '', invoiceDate: '', value: '', type: 'EXPENSE', group: 'CUSTEIO', category: '', integratedAction: '', fundingSource: '', isFamilyAgriculture: false, isIndividualProducer: false, date: getLocalDateString(), time: getLocalTimeString() });
       fetchFinancialData();
     } catch (error: any) {
       console.error("Erro ao salvar lançamento:", error);
@@ -1353,7 +1357,7 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                                   </p>
                                 </div>
                               </div>
-                              <button onClick={() => { setIsModalOpen(false); setEditingTx(null); setNewTx({ description: '', invoiceNumber: '', invoiceDate: '', value: '', type: 'EXPENSE', group: 'CUSTEIO', category: '', integratedAction: '', fundingSource: activeTab === 'merenda' ? 'FEDERAL' : '', isFamilyAgriculture: false, isIndividualProducer: false, date: getLocalDateString(), time: getLocalTimeString() }); }} className="p-3 bg-white/5 text-white/40 hover:text-red-400 hover:bg-red-500/10 rounded-2xl transition-all duration-200">
+                              <button onClick={() => { setIsModalOpen(false); setEditingTx(null); setNewTx({ description: '', invoiceNumber: '', receiptNumber: '', invoiceDate: '', value: '', type: 'EXPENSE', group: 'CUSTEIO', category: '', integratedAction: '', fundingSource: '', isFamilyAgriculture: false, isIndividualProducer: false, date: getLocalDateString(), time: getLocalTimeString() }); }} className="p-3 bg-white/5 text-white/40 hover:text-red-400 hover:bg-red-500/10 rounded-2xl transition-all duration-200">
                                 <X size={24} />
                               </button>
                             </div>
@@ -1431,8 +1435,8 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                                   </div>
 
                                   <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-4">{activeTab === 'merenda' ? 'Origem do Recurso' : 'Natureza'}</label>
-                                    <div className="flex bg-gray-100 p-1.5 rounded-[1.5rem] shadow-inner">
+                                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-4">{activeTab === 'merenda' ? 'Origem do Recurso *' : 'Natureza'}</label>
+                                    <div className={`flex bg-gray-100 p-1.5 rounded-[1.5rem] shadow-inner ${activeTab === 'merenda' && !newTx.fundingSource ? 'ring-2 ring-amber-400 bg-amber-50/70' : ''}`}>
                                       {activeTab === 'merenda' ? (
                                         <>
                                           <button type="button" onClick={() => setNewTx({ ...newTx, fundingSource: 'FEDERAL' })} className={`flex-1 py-3 rounded-2xl text-[10px] font-black uppercase transition-all duration-300 ${newTx.fundingSource === 'FEDERAL' ? 'bg-emerald-600 text-white shadow-md' : 'text-gray-400 hover:text-gray-600'}`}>Federal</button>
@@ -1445,6 +1449,9 @@ const FinanceModule: React.FC<{ onExit: () => void; user: User }> = ({ onExit, u
                                         </>
                                       )}
                                     </div>
+                                    {activeTab === 'merenda' && !newTx.fundingSource && (
+                                      <p className="text-[9px] font-bold text-amber-600 uppercase ml-4">Selecione obrigatoriamente Federal ou Estadual</p>
+                                    )}
                                   </div>
                                 </div>
 
@@ -2344,7 +2351,7 @@ p3 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-white/5 te
 
                              <button onClick={() => {
                                setEditingTx(null);
-                               setNewTx({ description: '', invoiceNumber: '', invoiceDate: '', value: '', type: 'EXPENSE', group: 'CUSTEIO', category: '', integratedAction: '', fundingSource: activeTab === 'merenda' ? 'FEDERAL' : '', isFamilyAgriculture: false, isIndividualProducer: false, date: getLocalDateString(), time: getLocalTimeString() });
+                               setNewTx({ description: '', invoiceNumber: '', receiptNumber: '', invoiceDate: '', value: '', type: 'EXPENSE', group: 'CUSTEIO', category: '', integratedAction: '', fundingSource: '', isFamilyAgriculture: false, isIndividualProducer: false, date: getLocalDateString(), time: getLocalTimeString() });
                                setIsModalOpen(true);
                              }} className={`px-6 py-2.5 ${funds[activeTab].color === 'purple' ? 'bg-purple-600' : funds[activeTab].color === 'emerald' ? 'bg-emerald-600' : 'bg-blue-600'} text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-2 hover:opacity-90 transition-all shadow-lg`}><Plus size={16} /> Novo Lançamento</button>
                           </div>
